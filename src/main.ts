@@ -9,6 +9,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
 import { AppModule } from './app.module';
 import { LoggerService } from './common/logger/logger.service';
+import { SanitizeInterceptor } from './common/interceptors/sanitize.interceptor';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -79,6 +80,9 @@ async function bootstrap() {
 
   // Global prefix
   app.setGlobalPrefix(configService.get('API_PREFIX') || 'api');
+
+  // Global interceptors
+  app.useGlobalInterceptors(new SanitizeInterceptor());
 
   // Validation pipe
   app.useGlobalPipes(

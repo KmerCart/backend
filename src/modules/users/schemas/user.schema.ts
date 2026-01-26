@@ -137,10 +137,17 @@ export class User {
   emailVerificationToken: string;
 
   @Prop()
+  emailVerificationExpires: Date;
+
+  @Prop()
   passwordResetToken: string;
 
   @Prop()
   passwordResetExpires: Date;
+
+  @ApiProperty({ type: Address })
+  @Prop({ type: Address })
+  address: Address;
 
   @ApiProperty({ type: VendorProfile })
   @Prop({ type: VendorProfile })

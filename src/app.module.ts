@@ -5,10 +5,12 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { ProductsModule } from './modules/products/products.module';
-// import { CategoriesModule } from './modules/categories/categories.module';
+import { CategoriesModule } from './modules/categories/categories.module';
 import { CartModule } from './modules/cart/cart.module';
 import { OrdersModule } from './modules/orders/orders.module';
-// import { ReviewsModule } from './modules/reviews/reviews.module';
+import { ReviewsModule } from './modules/reviews/reviews.module';
+import { WishlistModule } from './modules/wishlist/wishlist.module';
+import { ShippingModule } from './modules/shipping/shipping.module';
 import { VendorsModule } from './modules/vendors/vendors.module';
 import { UploadModule } from './modules/upload/upload.module';
 // import { PayoutsModule } from './modules/payouts/payouts.module';
@@ -16,6 +18,8 @@ import { UploadModule } from './modules/upload/upload.module';
 // import { PaymentsModule } from './modules/payments/payments.module';
 // import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { LoggerModule } from './common/logger/logger.module';
+import { EmailModule } from './common/email/email.module';
+import { CacheModule } from './common/cache/cache.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -48,11 +52,9 @@ import { HealthController } from './health.controller';
       ],
       inject: [ConfigService],
     }),
-
-    // Logging
     LoggerModule,
-
-    // Feature modules
+    EmailModule,
+    CacheModule,
     AuthModule,
     UsersModule,
     VendorsModule,
@@ -60,8 +62,10 @@ import { HealthController } from './health.controller';
     ProductsModule,
     CartModule,
     OrdersModule,
-    // CategoriesModule,
-    // ReviewsModule,
+    CategoriesModule,
+    ReviewsModule,
+    WishlistModule,
+    ShippingModule,
     // PayoutsModule,
     // NotificationsModule,
     // PaymentsModule,

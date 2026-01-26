@@ -1,7 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import * as bcrypt from 'bcryptjs';
 import { User, UserDocument } from './schemas/user.schema';
+import { UpdateProfileDto, ChangePasswordDto } from './dto/update-profile.dto';
 
 @Injectable()
 export class UsersService {
@@ -64,5 +66,60 @@ export class UsersService {
         totalReviews: 0,
       },
     };
+  }
+
+  async updateProfile(userId: string, updateProfileDto: UpdateProfileDto) {
+    const user = await this.userModel
+      .findByIdAndUpdate(
+        userId,
+        { $set: updateProfileDto },
+        { new: true, runValidators: true },
+      )
+      .select('-password -refreshToken');
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    return user;
+  }
+
+  async changePassword(userId: string, changePasswordDto: ChangePasswordDto) {
+    const user = await this.userModel.findById(userId).select('+password');
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const isPasswordValid = await bcrypt.compare(
+      changePasswordDto.currentPassword,
+      user.password,
+    );
+
+    if (!isPasswordValid) {
+      throw new BadRequestException('Current password is incorrect');
+    }
+
+    const hashedPassword = await bcrypt.hash(changePasswordDto.newPassword, 10);
+    user.password = hashedPassword;
+    await user.save();
+
+    return { message: 'Password changed successfully' };
+  }
+
+  async updateAvatar(userId: string, avatarUrl: string) {
+    const user = await this.userModel
+      .findByIdAndUpdate(
+        userId,
+        { avatar: avatarUrl },
+        { new: true },
+      )
+      .select('-password -refreshToken');
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    return user;
   }
 }

@@ -35,7 +35,43 @@ export class OrdersService {
   }
 
   /**
-   * Create order from cart
+   * Reserve stock atomically for a product
+   * Returns the updated product if successful, null if insufficient stock
+   */
+  private async reserveStock(
+    productId: Types.ObjectId,
+    quantity: number,
+  ): Promise<Product | null> {
+    const result = await this.productModel.findOneAndUpdate(
+      {
+        _id: productId,
+        stock: { $gte: quantity },
+        isActive: true,
+      },
+      {
+        $inc: { stock: -quantity },
+      },
+      { new: true },
+    );
+
+    return result;
+  }
+
+  /**
+   * Release reserved stock (rollback on failure)
+   */
+  private async releaseStock(
+    productId: Types.ObjectId,
+    quantity: number,
+  ): Promise<void> {
+    await this.productModel.updateOne(
+      { _id: productId },
+      { $inc: { stock: quantity } },
+    );
+  }
+
+  /**
+   * Create order from cart with atomic stock reservation
    */
   async createOrder(userId: string, createOrderDto: CreateOrderDto) {
     // Get user's cart
@@ -48,98 +84,125 @@ export class OrdersService {
       throw new BadRequestException('Cart is empty');
     }
 
-    // Validate all products and stock
+    // Prepare order items and track reserved stock for rollback
     const orderItems = [];
+    const reservedItems: { productId: Types.ObjectId; quantity: number }[] = [];
     let subtotal = 0;
 
-    for (const cartItem of cart.items) {
-      const product = cartItem.productId as any;
+    try {
+      // Reserve stock atomically for each item
+      for (const cartItem of cart.items) {
+        const product = cartItem.productId as any;
 
-      if (!product || !product.isActive) {
-        throw new BadRequestException(
-          `Product ${product?.name || 'unknown'} is no longer available`,
+        if (!product || !product.isActive) {
+          throw new BadRequestException(
+            `Product ${product?.name || 'unknown'} is no longer available`,
+          );
+        }
+
+        // Attempt atomic stock reservation
+        const reservedProduct = await this.reserveStock(
+          product._id,
+          cartItem.quantity,
         );
+
+        if (!reservedProduct) {
+          // Get current stock to provide accurate error message
+          const currentProduct = await this.productModel.findById(product._id);
+          const availableStock = currentProduct?.stock || 0;
+          throw new BadRequestException(
+            `Insufficient stock for ${product.name}. Only ${availableStock} available`,
+          );
+        }
+
+        // Track reserved stock for potential rollback
+        reservedItems.push({
+          productId: product._id,
+          quantity: cartItem.quantity,
+        });
+
+        const itemTotal = cartItem.quantity * cartItem.price;
+        subtotal += itemTotal;
+
+        orderItems.push({
+          productId: product._id,
+          vendorId: product.vendorId,
+          name: product.name,
+          image: product.mainImage || product.images[0],
+          quantity: cartItem.quantity,
+          price: cartItem.price,
+          discount: product.discount || 0,
+          total: itemTotal,
+        });
       }
 
-      if (product.stock < cartItem.quantity) {
-        throw new BadRequestException(
-          `Insufficient stock for ${product.name}. Only ${product.stock} available`,
-        );
-      }
+      // Calculate totals
+      const taxRate = 0.08; // 8% tax
+      const tax = subtotal * taxRate;
+      const shippingCost = createOrderDto.shippingCost || 0;
+      const discount = createOrderDto.discount || 0;
+      const total = subtotal + tax + shippingCost - discount;
 
-      const itemTotal = cartItem.quantity * cartItem.price;
-      subtotal += itemTotal;
+      // Generate order number
+      const orderNumber = await this.generateOrderNumber();
 
-      orderItems.push({
-        productId: product._id,
-        vendorId: product.vendorId,
-        name: product.name,
-        image: product.mainImage || product.images[0],
-        quantity: cartItem.quantity,
-        price: cartItem.price,
-        discount: product.discount || 0,
-        total: itemTotal,
+      // Create order
+      const order = await this.orderModel.create({
+        orderNumber,
+        customerId: new Types.ObjectId(userId),
+        items: orderItems,
+        subtotal,
+        tax,
+        taxRate,
+        shippingCost,
+        discount,
+        total,
+        currency: 'CFA',
+        status: OrderStatus.PENDING,
+        paymentStatus: PaymentStatus.PENDING,
+        paymentMethod: createOrderDto.paymentMethod,
+        shippingAddress: createOrderDto.shippingAddress,
+        billingAddress:
+          createOrderDto.billingAddress || createOrderDto.shippingAddress,
+        notes: createOrderDto.notes,
+        statusHistory: [
+          {
+            status: OrderStatus.PENDING,
+            timestamp: new Date(),
+            note: 'Order placed',
+          },
+        ],
       });
-    }
 
-    // Calculate totals
-    const taxRate = 0.08; // 8% tax
-    const tax = subtotal * taxRate;
-    const shippingCost = createOrderDto.shippingCost || 0;
-    const discount = createOrderDto.discount || 0;
-    const total = subtotal + tax + shippingCost - discount;
+      // Update total sales for all products
+      for (const item of orderItems) {
+        await this.productModel.updateOne(
+          { _id: item.productId },
+          { $inc: { totalSales: item.quantity } },
+        );
+      }
 
-    // Generate order number
-    const orderNumber = await this.generateOrderNumber();
-
-    // Create order
-    const order = await this.orderModel.create({
-      orderNumber,
-      customerId: new Types.ObjectId(userId),
-      items: orderItems,
-      subtotal,
-      tax,
-      taxRate,
-      shippingCost,
-      discount,
-      total,
-      currency: 'CFA',
-      status: OrderStatus.PENDING,
-      paymentStatus: PaymentStatus.PENDING,
-      paymentMethod: createOrderDto.paymentMethod,
-      shippingAddress: createOrderDto.shippingAddress,
-      billingAddress:
-        createOrderDto.billingAddress || createOrderDto.shippingAddress,
-      notes: createOrderDto.notes,
-      statusHistory: [
-        {
-          status: OrderStatus.PENDING,
-          timestamp: new Date(),
-          note: 'Order placed',
-        },
-      ],
-    });
-
-    // Reduce stock for all products
-    for (const item of orderItems) {
-      await this.productModel.updateOne(
-        { _id: item.productId },
-        { $inc: { stock: -item.quantity, totalSales: item.quantity } },
+      // Clear cart
+      await this.cartModel.updateOne(
+        { userId: new Types.ObjectId(userId) },
+        { items: [] },
       );
+
+      return this.orderModel
+        .findById(order._id)
+        .populate('customerId', 'firstName lastName email')
+        .populate('items.productId', 'name slug mainImage')
+        .populate('items.vendorId', 'businessName')
+        .exec();
+    } catch (error) {
+      // Rollback: Release all reserved stock
+      for (const reserved of reservedItems) {
+        await this.releaseStock(reserved.productId, reserved.quantity);
+      }
+
+      // Re-throw the error
+      throw error;
     }
-
-    // Clear cart
-    await this.cartModel.updateOne(
-      { userId: new Types.ObjectId(userId) },
-      { items: [] },
-    );
-
-    return this.orderModel
-      .findById(order._id)
-      .populate('customerId', 'firstName lastName email')
-      .populate('items.productId', 'name slug mainImage')
-      .populate('items.vendorId', 'businessName')
-      .exec();
   }
 
   /**

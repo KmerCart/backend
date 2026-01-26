@@ -44,6 +44,53 @@ export class ProductSEO {
   keywords: string[];
 }
 
+@Schema({ _id: false })
+export class VariantOption {
+  @ApiProperty({ example: 'color' })
+  @Prop({ required: true })
+  name: string;
+
+  @ApiProperty({ example: 'Red' })
+  @Prop({ required: true })
+  value: string;
+}
+
+@Schema()
+export class ProductVariant {
+  @ApiProperty({ type: String })
+  _id: Types.ObjectId;
+
+  @ApiProperty({ type: [VariantOption] })
+  @Prop({ type: [VariantOption], required: true })
+  options: VariantOption[];
+
+  @ApiProperty({ example: 'SKU-RED-L' })
+  @Prop({ required: true })
+  sku: string;
+
+  @ApiProperty({ description: 'Price override for this variant' })
+  @Prop()
+  price: number;
+
+  @ApiProperty()
+  @Prop({ required: true, min: 0, default: 0 })
+  stock: number;
+
+  @ApiProperty({ type: [String] })
+  @Prop({ type: [String], default: [] })
+  images: string[];
+
+  @ApiProperty()
+  @Prop({ default: true })
+  isActive: boolean;
+
+  @ApiProperty()
+  @Prop({ min: 0 })
+  weight: number;
+}
+
+export const ProductVariantSchema = SchemaFactory.createForClass(ProductVariant);
+
 @Schema({ timestamps: true })
 export class Product {
   @ApiProperty({ type: String })
@@ -149,6 +196,18 @@ export class Product {
   @ApiProperty({ type: ProductSEO })
   @Prop({ type: ProductSEO })
   seo: ProductSEO;
+
+  @ApiProperty({ description: 'Whether this product has variants' })
+  @Prop({ default: false })
+  hasVariants: boolean;
+
+  @ApiProperty({ type: [ProductVariant], description: 'Product variants (size, color, etc.)' })
+  @Prop({ type: [ProductVariantSchema], default: [] })
+  variants: ProductVariant[];
+
+  @ApiProperty({ type: [String], description: 'Available variant options (e.g., ["size", "color"])' })
+  @Prop({ type: [String], default: [] })
+  variantOptions: string[];
 
   @ApiProperty()
   createdAt: Date;
