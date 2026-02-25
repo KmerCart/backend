@@ -44,19 +44,20 @@ async function bootstrap() {
 
   app.enableCors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (mobile apps, Postman, etc.)
       if (!origin) return callback(null, true);
 
-      // In production, allow all Render domains and kmercart.com
-      if (origin.includes('onrender.com') || origin.includes('kmercart.com')) {
+      if (
+        origin.includes('onrender.com') ||
+        origin.includes('kmercart.com') ||
+        origin.includes('netlify.app') ||
+        origin.includes('146.190.52.160')
+      ) {
         return callback(null, true);
       }
 
-      // Check if origin is in allowed list
       if (allowedOrigins.some(allowed => origin.startsWith(allowed))) {
         callback(null, true);
       } else {
-        // In development, allow all origins
         if (configService.get('NODE_ENV') !== 'production') {
           callback(null, true);
         } else {
