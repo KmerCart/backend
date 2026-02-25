@@ -4,6 +4,10 @@ import { Model, Types } from 'mongoose';
 import { Product, ProductVariant } from './schemas/product.schema';
 import { Category } from '../categories/schemas/category.schema';
 import { CreateVariantDto, UpdateVariantDto } from './dto/variant.dto';
+import { CacheService } from '../../common/cache/cache.service';
+
+/** Maximum items per page to prevent heavy queries */
+const MAX_PAGE_LIMIT = 100;
 
 export interface SearchFilters {
   page?: number;
@@ -27,6 +31,7 @@ export class ProductsService {
   constructor(
     @InjectModel(Product.name) private productModel: Model<Product>,
     @InjectModel(Category.name) private categoryModel: Model<Category>,
+    private readonly cacheService: CacheService,
   ) {}
 
   /**
@@ -35,7 +40,7 @@ export class ProductsService {
   async getAllProducts(query: SearchFilters) {
     const {
       page = 1,
-      limit = 20,
+      limit: rawLimit = 20,
       search,
       category,
       subcategory,
@@ -49,6 +54,7 @@ export class ProductsService {
       sortOrder = 'desc',
       featured,
     } = query;
+    const limit = Math.min(MAX_PAGE_LIMIT, Math.max(1, rawLimit));
 
     const filter: any = { isActive: true };
 
@@ -233,56 +239,66 @@ export class ProductsService {
   }
 
   /**
-   * Get a single product by ID
+   * Get a single product by ID (cached)
    */
   async getProductById(id: string) {
     if (!Types.ObjectId.isValid(id)) {
       throw new NotFoundException('Invalid product ID');
     }
 
-    const product = await this.productModel
-      .findOne({ _id: id, isActive: true })
-      .populate('vendorId', 'businessName rating businessDescription')
-      .lean()
-      .exec();
-
-    if (!product) {
-      throw new NotFoundException('Product not found');
-    }
-
+    const product = await this.cacheService.getOrSet(
+      `product:${id}`,
+      async () => {
+        const p = await this.productModel
+          .findOne({ _id: id, isActive: true })
+          .populate('vendorId', 'businessName rating businessDescription')
+          .lean()
+          .exec();
+        if (!p) throw new NotFoundException('Product not found');
+        return p;
+      },
+      1800,
+    );
     return product;
   }
 
   /**
-   * Get a single product by slug
+   * Get a single product by slug (cached)
    */
   async getProductBySlug(slug: string) {
-    const product = await this.productModel
-      .findOne({ slug, isActive: true })
-      .populate('vendorId', 'businessName rating businessDescription')
-      .lean()
-      .exec();
-
-    if (!product) {
-      throw new NotFoundException('Product not found');
-    }
-
+    const product = await this.cacheService.getOrSet(
+      `product:slug:${slug}`,
+      async () => {
+        const p = await this.productModel
+          .findOne({ slug, isActive: true })
+          .populate('vendorId', 'businessName rating businessDescription')
+          .lean()
+          .exec();
+        if (!p) throw new NotFoundException('Product not found');
+        return p;
+      },
+      1800,
+    );
     return product;
   }
 
   /**
-   * Get featured products for homepage
+   * Get featured products for homepage (cached)
    */
   async getFeaturedProducts(limit: number = 8) {
-    const products = await this.productModel
-      .find({ isActive: true, isFeatured: true })
-      .populate('vendorId', 'businessName rating')
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .lean()
-      .exec();
-
-    return products;
+    return this.cacheService.getOrSet(
+      `products:featured:${limit}`,
+      async () => {
+        return this.productModel
+          .find({ isActive: true, isFeatured: true })
+          .populate('vendorId', 'businessName rating')
+          .sort({ createdAt: -1 })
+          .limit(limit)
+          .lean()
+          .exec();
+      },
+      600,
+    );
   }
 
   /**
@@ -297,7 +313,8 @@ export class ProductsService {
       sortOrder?: 'asc' | 'desc';
     } = {},
   ) {
-    const { page = 1, limit = 20, sortBy = 'createdAt', sortOrder = 'desc' } = options;
+    const { page = 1, limit: rawLimit = 20, sortBy = 'createdAt', sortOrder = 'desc' } = options;
+    const limit = Math.min(MAX_PAGE_LIMIT, Math.max(1, rawLimit));
 
     const filter = {
       categoryId: categoryId,
@@ -536,6 +553,8 @@ export class ProductsService {
       { new: true },
     );
 
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
     return updated;
   }
 
@@ -584,6 +603,8 @@ export class ProductsService {
       { new: true },
     );
 
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
     return updated;
   }
 
@@ -630,6 +651,8 @@ export class ProductsService {
       { new: true },
     );
 
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
     return updated;
   }
 
@@ -657,6 +680,8 @@ export class ProductsService {
       });
     }
 
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
     return updated;
   }
 

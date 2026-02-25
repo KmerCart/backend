@@ -50,7 +50,6 @@ export class Category {
 export type CategoryDocument = Category & Document;
 export const CategorySchema = SchemaFactory.createForClass(Category);
 
-// Indexes
-CategorySchema.index({ slug: 1 });
+// Indexes (slug has unique: true in @Prop, so no duplicate index)
 CategorySchema.index({ parentId: 1 });
 CategorySchema.index({ isActive: 1 });

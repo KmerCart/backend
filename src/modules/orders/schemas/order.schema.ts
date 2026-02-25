@@ -221,8 +221,7 @@ export class Order {
 export type OrderDocument = Order & Document;
 export const OrderSchema = SchemaFactory.createForClass(Order);
 
-// Indexes
-OrderSchema.index({ orderNumber: 1 });
+// Indexes (orderNumber has unique: true in @Prop, so no duplicate index)
 OrderSchema.index({ customerId: 1 });
 OrderSchema.index({ 'items.vendorId': 1 });
 OrderSchema.index({ status: 1 });

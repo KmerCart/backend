@@ -46,6 +46,47 @@ export class Address {
   country: string;
 }
 
+@Schema()
+export class SavedAddress {
+  @ApiProperty()
+  @Prop({ required: true })
+  label: string;
+
+  @ApiProperty()
+  @Prop({ required: true })
+  fullName: string;
+
+  @ApiProperty()
+  @Prop({ required: true })
+  street: string;
+
+  @ApiProperty()
+  @Prop({ required: true })
+  city: string;
+
+  @ApiProperty()
+  @Prop({ required: true })
+  state: string;
+
+  @ApiProperty()
+  @Prop({ required: true })
+  zipCode: string;
+
+  @ApiProperty()
+  @Prop({ required: true })
+  country: string;
+
+  @ApiProperty()
+  @Prop({ required: true })
+  phone: string;
+
+  @ApiProperty()
+  @Prop({ default: false })
+  isDefault: boolean;
+}
+
+export const SavedAddressSchema = SchemaFactory.createForClass(SavedAddress);
+
 @Schema({ _id: false })
 export class VendorProfile {
   @ApiProperty()
@@ -99,8 +140,16 @@ export class User {
   @Prop({ required: true, unique: true, lowercase: true, trim: true })
   email: string;
 
-  @Prop({ required: true, select: false })
+  @Prop({ required: false, select: false })
   password: string;
+
+  @ApiProperty({ required: false })
+  @Prop({ type: String, enum: ['google', 'facebook'] })
+  provider: 'google' | 'facebook';
+
+  @ApiProperty({ required: false })
+  @Prop()
+  providerId: string;
 
   @ApiProperty()
   @Prop({ required: true })
@@ -149,6 +198,18 @@ export class User {
   @Prop({ type: Address })
   address: Address;
 
+  @ApiProperty({ type: [SavedAddress] })
+  @Prop({ type: [SavedAddressSchema], default: [] })
+  savedAddresses: SavedAddress[];
+
+  @ApiProperty({ required: false })
+  @Prop({ default: true })
+  emailOrderUpdates: boolean;
+
+  @ApiProperty({ required: false })
+  @Prop({ default: false })
+  emailMarketing: boolean;
+
   @ApiProperty({ type: VendorProfile })
   @Prop({ type: VendorProfile })
   vendorProfile: VendorProfile;
@@ -163,9 +224,9 @@ export class User {
 export type UserDocument = User & Document;
 export const UserSchema = SchemaFactory.createForClass(User);
 
-// Indexes
-UserSchema.index({ email: 1 });
+// Indexes (email has unique: true in @Prop, so no duplicate index)
 UserSchema.index({ role: 1 });
+UserSchema.index({ provider: 1, providerId: 1 }, { unique: true, sparse: true });
 
 // Virtual for full name
 UserSchema.virtual('fullName').get(function () {

@@ -13,13 +13,15 @@ import { WishlistModule } from './modules/wishlist/wishlist.module';
 import { ShippingModule } from './modules/shipping/shipping.module';
 import { VendorsModule } from './modules/vendors/vendors.module';
 import { UploadModule } from './modules/upload/upload.module';
-// import { PayoutsModule } from './modules/payouts/payouts.module';
-// import { NotificationsModule } from './modules/notifications/notifications.module';
-// import { PaymentsModule } from './modules/payments/payments.module';
-// import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { AdminModule } from './modules/admin/admin.module';
+import { PayoutsModule } from './modules/payouts/payouts.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { CouponsModule } from './modules/coupons/coupons.module';
+import { ReturnsModule } from './modules/returns/returns.module';
 import { LoggerModule } from './common/logger/logger.module';
 import { EmailModule } from './common/email/email.module';
 import { CacheModule } from './common/cache/cache.module';
+import { CronModule } from './common/cron/cron.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -52,11 +54,16 @@ import { HealthController } from './health.controller';
       ],
       inject: [ConfigService],
     }),
+
+    // Global modules
     LoggerModule,
     EmailModule,
     CacheModule,
+
+    // Feature modules
     AuthModule,
     UsersModule,
+    AdminModule,
     VendorsModule,
     UploadModule,
     ProductsModule,
@@ -66,10 +73,11 @@ import { HealthController } from './health.controller';
     ReviewsModule,
     WishlistModule,
     ShippingModule,
-    // PayoutsModule,
-    // NotificationsModule,
-    // PaymentsModule,
-    // AnalyticsModule,
+    PayoutsModule,
+    NotificationsModule,
+    CouponsModule,
+    ReturnsModule,
+    CronModule,
   ],
   controllers: [HealthController],
 })

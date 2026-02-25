@@ -43,7 +43,6 @@ export class Wishlist {
 export type WishlistDocument = Wishlist & Document;
 export const WishlistSchema = SchemaFactory.createForClass(Wishlist);
 
-// Index for fast user lookup
-WishlistSchema.index({ userId: 1 });
-// Compound index to prevent duplicate products per user
+// userId has unique: true in @Prop, so no duplicate single-field index
+// Compound index for duplicate product check per user
 WishlistSchema.index({ userId: 1, 'items.productId': 1 });

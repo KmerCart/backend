@@ -11,4 +11,9 @@ export class UpdateOrderStatusDto {
   @IsString()
   @IsOptional()
   note?: string;
+
+  @ApiProperty({ required: false, description: 'Tracking number (vendor/admin)' })
+  @IsString()
+  @IsOptional()
+  trackingNumber?: string;
 }

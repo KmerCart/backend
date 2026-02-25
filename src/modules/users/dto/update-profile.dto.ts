@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsUrl,
   IsPhoneNumber,
+  IsBoolean,
   MinLength,
   MaxLength,
   ValidateNested,
@@ -75,6 +76,16 @@ export class UpdateProfileDto {
   @ValidateNested()
   @Type(() => UpdateAddressDto)
   address?: UpdateAddressDto;
+
+  @ApiPropertyOptional({ description: 'Receive order status emails' })
+  @IsOptional()
+  @IsBoolean()
+  emailOrderUpdates?: boolean;
+
+  @ApiPropertyOptional({ description: 'Receive marketing emails' })
+  @IsOptional()
+  @IsBoolean()
+  emailMarketing?: boolean;
 }
 
 export class ChangePasswordDto {

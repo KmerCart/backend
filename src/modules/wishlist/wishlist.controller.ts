@@ -33,7 +33,7 @@ export class WishlistController {
   @ApiOperation({ summary: 'Get user wishlist' })
   @ApiResponse({ status: 200, description: 'Wishlist retrieved successfully' })
   async getWishlist(@Request() req) {
-    return this.wishlistService.getWishlist(req.user.userId);
+    return this.wishlistService.getWishlist(req.user.id);
   }
 
   @Post()
@@ -42,7 +42,7 @@ export class WishlistController {
   @ApiResponse({ status: 400, description: 'Item already in wishlist' })
   @ApiResponse({ status: 404, description: 'Product not found' })
   async addToWishlist(@Request() req, @Body() dto: AddToWishlistDto) {
-    return this.wishlistService.addToWishlist(req.user.userId, dto);
+    return this.wishlistService.addToWishlist(req.user.id, dto);
   }
 
   @Delete(':productId')
@@ -56,7 +56,7 @@ export class WishlistController {
     @Param('productId') productId: string,
     @Query('variantId') variantId?: string,
   ) {
-    return this.wishlistService.removeFromWishlist(req.user.userId, productId, variantId);
+    return this.wishlistService.removeFromWishlist(req.user.id, productId, variantId);
   }
 
   @Put(':productId')
@@ -71,7 +71,7 @@ export class WishlistController {
     @Query('variantId') variantId?: string,
   ) {
     return this.wishlistService.updateWishlistItem(
-      req.user.userId,
+      req.user.id,
       productId,
       dto,
       variantId,
@@ -89,7 +89,7 @@ export class WishlistController {
     @Query('variantId') variantId?: string,
   ) {
     const inWishlist = await this.wishlistService.isInWishlist(
-      req.user.userId,
+      req.user.id,
       productId,
       variantId,
     );
@@ -101,7 +101,7 @@ export class WishlistController {
   @ApiResponse({ status: 200, description: 'Check results for all products' })
   async checkMultiple(@Request() req, @Body() body: { productIds: string[] }) {
     return this.wishlistService.checkMultipleInWishlist(
-      req.user.userId,
+      req.user.id,
       body.productIds,
     );
   }
@@ -110,14 +110,14 @@ export class WishlistController {
   @ApiOperation({ summary: 'Clear entire wishlist' })
   @ApiResponse({ status: 200, description: 'Wishlist cleared' })
   async clearWishlist(@Request() req) {
-    return this.wishlistService.clearWishlist(req.user.userId);
+    return this.wishlistService.clearWishlist(req.user.id);
   }
 
   @Get('count')
   @ApiOperation({ summary: 'Get wishlist item count' })
   @ApiResponse({ status: 200, description: 'Count retrieved' })
   async getWishlistCount(@Request() req) {
-    const count = await this.wishlistService.getWishlistCount(req.user.userId);
+    const count = await this.wishlistService.getWishlistCount(req.user.id);
     return { count };
   }
 
@@ -125,13 +125,13 @@ export class WishlistController {
   @ApiOperation({ summary: 'Get wishlist items that are currently on sale' })
   @ApiResponse({ status: 200, description: 'Sale items retrieved' })
   async getWishlistSaleItems(@Request() req) {
-    return this.wishlistService.getWishlistSaleItems(req.user.userId);
+    return this.wishlistService.getWishlistSaleItems(req.user.id);
   }
 
   @Get('in-stock')
   @ApiOperation({ summary: 'Get wishlist items that are in stock' })
   @ApiResponse({ status: 200, description: 'In-stock items retrieved' })
   async getBackInStockItems(@Request() req) {
-    return this.wishlistService.getBackInStockItems(req.user.userId);
+    return this.wishlistService.getBackInStockItems(req.user.id);
   }
 }

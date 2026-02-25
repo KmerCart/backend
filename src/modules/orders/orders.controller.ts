@@ -81,7 +81,7 @@ export class OrdersController {
   }
 
   @Patch(':id/status')
-  @ApiOperation({ summary: 'Update order status (vendor only)' })
+  @ApiOperation({ summary: 'Update order status (vendor or admin)' })
   @ApiResponse({ status: 200, description: 'Order status updated' })
   async updateOrderStatus(
     @Request() req,
@@ -91,8 +91,10 @@ export class OrdersController {
     return this.ordersService.updateOrderStatus(
       id,
       req.user.id,
+      req.user.role,
       updateStatusDto.status,
       updateStatusDto.note,
+      updateStatusDto.trackingNumber,
     );
   }
 

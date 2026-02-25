@@ -1,17 +1,20 @@
 import {
   Controller,
   Get,
+  Post,
   Param,
   Put,
   Patch,
   Body,
   Delete,
   UseGuards,
-  Request,
+  Req,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiBody } from '@nestjs/swagger';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminGuard } from '../../common/guards/admin.guard';
 import { UpdateProfileDto, ChangePasswordDto } from './dto/update-profile.dto';
 
 @ApiTags('Users')
@@ -29,8 +32,8 @@ export class UsersController {
     status: 200,
     description: 'Profile retrieved successfully',
   })
-  async getMyProfile(@Request() req) {
-    return this.usersService.findOne(req.user.userId);
+  async getMyProfile(@Req() req: any) {
+    return this.usersService.findOne(req.user.id);
   }
 
   @Put('me')
@@ -41,10 +44,10 @@ export class UsersController {
     description: 'Profile updated successfully',
   })
   async updateMyProfile(
-    @Request() req,
+    @Req() req: any,
     @Body() updateProfileDto: UpdateProfileDto,
   ) {
-    return this.usersService.updateProfile(req.user.userId, updateProfileDto);
+    return this.usersService.updateProfile(req.user.id, updateProfileDto);
   }
 
   @Patch('me/avatar')
@@ -61,8 +64,8 @@ export class UsersController {
     status: 200,
     description: 'Avatar updated successfully',
   })
-  async updateAvatar(@Request() req, @Body('avatar') avatarUrl: string) {
-    return this.usersService.updateAvatar(req.user.userId, avatarUrl);
+  async updateAvatar(@Req() req: any, @Body('avatar') avatarUrl: string) {
+    return this.usersService.updateAvatar(req.user.id, avatarUrl);
   }
 
   @Put('me/password')
@@ -77,16 +80,17 @@ export class UsersController {
     description: 'Current password is incorrect',
   })
   async changePassword(
-    @Request() req,
+    @Req() req: any,
     @Body() changePasswordDto: ChangePasswordDto,
   ) {
-    return this.usersService.changePassword(req.user.userId, changePasswordDto);
+    return this.usersService.changePassword(req.user.id, changePasswordDto);
   }
 
   // ============== Admin/General Endpoints ==============
 
   @Get()
-  @ApiOperation({ summary: 'Get all users' })
+  @UseGuards(AdminGuard)
+  @ApiOperation({ summary: 'Get all users (Admin only)' })
   @ApiResponse({
     status: 200,
     description: 'List of users retrieved successfully',
@@ -105,7 +109,11 @@ export class UsersController {
     status: 404,
     description: 'User not found',
   })
-  async findOne(@Param('id') id: string) {
+  async findOne(@Req() req: any, @Param('id') id: string) {
+    // Users can read own profile; admins can read any
+    if (req.user.role !== 'admin' && req.user.id !== id) {
+      throw new ForbiddenException('Access denied');
+    }
     return this.usersService.findOne(id);
   }
 
@@ -119,12 +127,17 @@ export class UsersController {
     status: 404,
     description: 'User not found',
   })
-  async update(@Param('id') id: string, @Body() updateData: any) {
+  async update(@Req() req: any, @Param('id') id: string, @Body() updateData: any) {
+    // Only admin or self (for own profile) can update
+    if (req.user.role !== 'admin' && req.user.id !== id) {
+      throw new ForbiddenException('Access denied');
+    }
     return this.usersService.update(id, updateData);
   }
 
   @Delete(':id')
-  @ApiOperation({ summary: 'Deactivate user' })
+  @UseGuards(AdminGuard)
+  @ApiOperation({ summary: 'Deactivate user (Admin only)' })
   @ApiResponse({
     status: 200,
     description: 'User deactivated successfully',
@@ -143,7 +156,41 @@ export class UsersController {
     status: 200,
     description: 'User statistics retrieved successfully',
   })
-  async getUserStats(@Param('id') id: string) {
+  async getUserStats(@Req() req: any, @Param('id') id: string) {
+    // Users can read own stats; admins can read any
+    if (req.user.role !== 'admin' && req.user.id !== id) {
+      throw new ForbiddenException('Access denied');
+    }
     return this.usersService.getUserStats(id);
+  }
+
+  // ============== Address Book ==============
+
+  @Get('me/addresses')
+  @ApiOperation({ summary: 'Get saved addresses' })
+  async getAddresses(@Req() req: any) {
+    return this.usersService.getAddresses(req.user.id);
+  }
+
+  @Post('me/addresses')
+  @ApiOperation({ summary: 'Add a new address' })
+  async addAddress(@Req() req: any, @Body() body: any) {
+    return this.usersService.addAddress(req.user.id, body);
+  }
+
+  @Put('me/addresses/:addressId')
+  @ApiOperation({ summary: 'Update an address' })
+  async updateAddress(
+    @Req() req: any,
+    @Param('addressId') addressId: string,
+    @Body() body: any,
+  ) {
+    return this.usersService.updateAddress(req.user.id, addressId, body);
+  }
+
+  @Delete('me/addresses/:addressId')
+  @ApiOperation({ summary: 'Remove an address' })
+  async removeAddress(@Req() req: any, @Param('addressId') addressId: string) {
+    return this.usersService.removeAddress(req.user.id, addressId);
   }
 }

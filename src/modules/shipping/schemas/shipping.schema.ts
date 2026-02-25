@@ -123,12 +123,10 @@ export class ShippingMethod {
 export type ShippingMethodDocument = ShippingMethod & Document;
 export const ShippingMethodSchema = SchemaFactory.createForClass(ShippingMethod);
 
-// Indexes
-ShippingZoneSchema.index({ code: 1 });
+// Indexes (code has unique: true in @Prop on both schemas, so no duplicate code index)
 ShippingZoneSchema.index({ countries: 1 });
 ShippingZoneSchema.index({ regions: 1 });
 ShippingZoneSchema.index({ cities: 1 });
 
-ShippingMethodSchema.index({ code: 1 });
 ShippingMethodSchema.index({ zoneId: 1 });
 ShippingMethodSchema.index({ isActive: 1, sortOrder: 1 });

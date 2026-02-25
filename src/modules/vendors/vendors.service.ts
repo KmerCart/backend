@@ -13,6 +13,8 @@ import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { UpdateVendorProfileDto } from './dto/update-vendor-profile.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
+import { EmailService } from '../../common/email/email.service';
+import { CacheService } from '../../common/cache/cache.service';
 
 @Injectable()
 export class VendorsService {
@@ -20,6 +22,8 @@ export class VendorsService {
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     @InjectModel(Product.name) private productModel: Model<ProductDocument>,
     @InjectModel(Order.name) private orderModel: Model<OrderDocument>,
+    private emailService: EmailService,
+    private cacheService: CacheService,
   ) {}
 
   // Profile Management
@@ -128,7 +132,9 @@ export class VendorsService {
       slug,
     });
 
-    return product.save();
+    const saved = await product.save();
+    await this.cacheService.invalidateProductListings();
+    return saved;
   }
 
   async getProducts(
@@ -229,6 +235,8 @@ export class VendorsService {
     Object.assign(product, updateProductDto);
     await product.save();
 
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
     return product;
   }
 
@@ -246,6 +254,8 @@ export class VendorsService {
     product.isActive = false;
     await product.save();
 
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
     return { message: 'Product deleted successfully' };
   }
 
@@ -266,6 +276,8 @@ export class VendorsService {
     product.stock = stock;
     await product.save();
 
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
     return product;
   }
 
@@ -371,6 +383,21 @@ export class VendorsService {
     }
 
     await order.save();
+
+    // ── Email: notify customer of status change ──
+    const customer = await this.userModel
+      .findById(order.customerId)
+      .lean();
+
+    if (customer) {
+      this.emailService.sendOrderStatusUpdate(customer.email, {
+        firstName: customer.firstName,
+        orderNumber: order.orderNumber,
+        status: updateStatusDto.status.toUpperCase(),
+        note: updateStatusDto.note,
+        trackingNumber: order.trackingNumber,
+      });
+    }
 
     return order;
   }

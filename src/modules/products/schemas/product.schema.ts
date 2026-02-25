@@ -113,6 +113,10 @@ export class Product {
   @Prop()
   shortDescription: string;
 
+  @ApiProperty()
+  @Prop()
+  brand: string;
+
   @ApiProperty({ type: String })
   @Prop({ type: String, required: true })
   categoryId: string;
@@ -219,9 +223,8 @@ export class Product {
 export type ProductDocument = Product & Document;
 export const ProductSchema = SchemaFactory.createForClass(Product);
 
-// Indexes
+// Indexes (slug has unique: true in @Prop, so no duplicate index)
 ProductSchema.index({ name: 'text', description: 'text', tags: 'text' });
-ProductSchema.index({ slug: 1 });
 ProductSchema.index({ vendorId: 1 });
 ProductSchema.index({ categoryId: 1 });
 ProductSchema.index({ price: 1 });

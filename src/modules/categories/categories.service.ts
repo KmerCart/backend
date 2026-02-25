@@ -10,11 +10,13 @@ import slugify from 'slugify';
 import { Category, CategoryDocument } from './schemas/category.schema';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
+import { CacheService } from '../../common/cache/cache.service';
 
 @Injectable()
 export class CategoriesService {
   constructor(
     @InjectModel(Category.name) private categoryModel: Model<CategoryDocument>,
+    private readonly cacheService: CacheService,
   ) {}
 
   async create(createCategoryDto: CreateCategoryDto): Promise<CategoryDocument> {
@@ -46,6 +48,7 @@ export class CategoriesService {
       ...rest,
     });
 
+    await this.cacheService.invalidateCategories();
     return category;
   }
 
@@ -107,13 +110,18 @@ export class CategoriesService {
   }
 
   async getCategoryTree(): Promise<any[]> {
-    const categories = await this.categoryModel
-      .find({ isActive: true })
-      .sort({ order: 1, name: 1 })
-      .lean()
-      .exec();
-
-    return this.buildTree(categories);
+    return this.cacheService.getOrSet(
+      'categories:tree',
+      async () => {
+        const categories = await this.categoryModel
+          .find({ isActive: true })
+          .sort({ order: 1, name: 1 })
+          .lean()
+          .exec();
+        return this.buildTree(categories);
+      },
+      3600,
+    );
   }
 
   private buildTree(categories: any[], parentId: string | null = null): any[] {
@@ -198,6 +206,7 @@ export class CategoriesService {
       .populate('parentId', 'name slug')
       .exec();
 
+    await this.cacheService.invalidateCategories();
     return updatedCategory;
   }
 
@@ -225,6 +234,7 @@ export class CategoriesService {
     // Check if category has products (would need to inject ProductModel for this)
     // For now, we'll soft delete by setting isActive to false
     await this.categoryModel.findByIdAndUpdate(id, { isActive: false });
+    await this.cacheService.invalidateCategories();
 
     return { message: 'Category deactivated successfully' };
   }

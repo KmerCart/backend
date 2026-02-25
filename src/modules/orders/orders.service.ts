@@ -9,7 +9,9 @@ import { Model, Types } from 'mongoose';
 import { Order, OrderStatus, PaymentStatus } from './schemas/order.schema';
 import { Cart } from '../cart/schemas/cart.schema';
 import { Product } from '../products/schemas/product.schema';
+import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateOrderDto } from './dto/create-order.dto';
+import { EmailService } from '../../common/email/email.service';
 
 @Injectable()
 export class OrdersService {
@@ -17,6 +19,8 @@ export class OrdersService {
     @InjectModel(Order.name) private orderModel: Model<Order>,
     @InjectModel(Cart.name) private cartModel: Model<Cart>,
     @InjectModel(Product.name) private productModel: Model<Product>,
+    @InjectModel(User.name) private userModel: Model<UserDocument>,
+    private emailService: EmailService,
   ) {}
 
   /**
@@ -36,7 +40,6 @@ export class OrdersService {
 
   /**
    * Reserve stock atomically for a product
-   * Returns the updated product if successful, null if insufficient stock
    */
   private async reserveStock(
     productId: Types.ObjectId,
@@ -107,7 +110,6 @@ export class OrdersService {
         );
 
         if (!reservedProduct) {
-          // Get current stock to provide accurate error message
           const currentProduct = await this.productModel.findById(product._id);
           const availableStock = currentProduct?.stock || 0;
           throw new BadRequestException(
@@ -115,7 +117,6 @@ export class OrdersService {
           );
         }
 
-        // Track reserved stock for potential rollback
         reservedItems.push({
           productId: product._id,
           quantity: cartItem.quantity,
@@ -137,7 +138,7 @@ export class OrdersService {
       }
 
       // Calculate totals
-      const taxRate = 0.08; // 8% tax
+      const taxRate = 0.08;
       const tax = subtotal * taxRate;
       const shippingCost = createOrderDto.shippingCost || 0;
       const discount = createOrderDto.discount || 0;
@@ -188,6 +189,61 @@ export class OrdersService {
         { items: [] },
       );
 
+      // ── Send email notifications (non-blocking) ──
+
+      // Get customer info
+      const customer = await this.userModel.findById(userId).lean();
+      if (customer) {
+        this.emailService.sendOrderConfirmation(customer.email, {
+          firstName: customer.firstName,
+          orderNumber,
+          orderDate: order.createdAt || new Date(),
+          items: orderItems.map((i) => ({
+            name: i.name,
+            quantity: i.quantity,
+            price: i.price,
+            total: i.total,
+            image: i.image,
+          })),
+          subtotal,
+          tax,
+          shippingCost,
+          discount,
+          total,
+          shippingAddress: createOrderDto.shippingAddress,
+          paymentMethod: createOrderDto.paymentMethod,
+        });
+      }
+
+      // Notify each unique vendor
+      const vendorIds = [...new Set(orderItems.map((i) => i.vendorId.toString()))];
+      for (const vid of vendorIds) {
+        const vendor = await this.userModel.findById(vid).lean();
+        if (!vendor) continue;
+
+        const vendorItems = orderItems.filter(
+          (i) => i.vendorId.toString() === vid,
+        );
+        const vendorTotal = vendorItems.reduce((s, i) => s + i.total, 0);
+
+        this.emailService.sendVendorNewOrder(vendor.email, {
+          vendorName: vendor.vendorProfile?.businessName || vendor.firstName,
+          orderNumber,
+          customerName: customer
+            ? `${customer.firstName} ${customer.lastName}`
+            : 'Customer',
+          items: vendorItems.map((i) => ({
+            name: i.name,
+            quantity: i.quantity,
+            price: i.price,
+            total: i.total,
+            image: i.image,
+          })),
+          vendorTotal,
+          orderDate: order.createdAt || new Date(),
+        });
+      }
+
       return this.orderModel
         .findById(order._id)
         .populate('customerId', 'firstName lastName email')
@@ -199,8 +255,6 @@ export class OrdersService {
       for (const reserved of reservedItems) {
         await this.releaseStock(reserved.productId, reserved.quantity);
       }
-
-      // Re-throw the error
       throw error;
     }
   }
@@ -245,7 +299,7 @@ export class OrdersService {
   }
 
   /**
-   * Get vendor orders (orders containing vendor's products)
+   * Get vendor orders
    */
   async getVendorOrders(
     vendorId: string,
@@ -276,7 +330,6 @@ export class OrdersService {
       this.orderModel.countDocuments(filter),
     ]);
 
-    // Filter items to only show vendor's products
     const filteredOrders = orders.map((order: any) => ({
       ...order,
       items: order.items.filter(
@@ -310,14 +363,17 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    // Check authorization
+    if (role === 'admin') {
+      return order;
+    }
+
     if (role === 'customer' && order.customerId.toString() !== userId) {
       throw new ForbiddenException('Access denied');
     }
 
     if (role === 'vendor') {
       const hasVendorProduct = order.items.some(
-        (item: any) => item.vendorId._id.toString() === userId,
+        (item: any) => item.vendorId._id?.toString() === userId || item.vendorId?.toString() === userId,
       );
       if (!hasVendorProduct) {
         throw new ForbiddenException('Access denied');
@@ -328,13 +384,15 @@ export class OrdersService {
   }
 
   /**
-   * Update order status (vendor only)
+   * Update order status (vendor or admin)
    */
   async updateOrderStatus(
     orderId: string,
-    vendorId: string,
+    userId: string,
+    role: string,
     status: OrderStatus,
     note?: string,
+    trackingNumber?: string,
   ) {
     const order = await this.orderModel.findById(orderId);
 
@@ -342,17 +400,19 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    // Check if vendor has products in this order
-    const hasVendorProduct = order.items.some(
-      (item: any) => item.vendorId.toString() === vendorId,
-    );
-
-    if (!hasVendorProduct) {
-      throw new ForbiddenException('Access denied');
+    if (role !== 'admin') {
+      const hasVendorProduct = order.items.some(
+        (item: any) => item.vendorId?.toString() === userId,
+      );
+      if (!hasVendorProduct) {
+        throw new ForbiddenException('Access denied');
+      }
     }
 
-    // Update status
     order.status = status;
+    if (trackingNumber !== undefined && trackingNumber !== '') {
+      order.trackingNumber = trackingNumber;
+    }
     order.statusHistory.push({
       status,
       timestamp: new Date(),
@@ -365,7 +425,23 @@ export class OrdersService {
 
     await order.save();
 
-    return this.getOrder(orderId, vendorId, 'vendor');
+    // ── Email: notify customer of status change (respect email preferences) ──
+    const customer = await this.userModel
+      .findById(order.customerId)
+      .select('email firstName emailOrderUpdates')
+      .lean();
+
+    if (customer && customer.emailOrderUpdates !== false) {
+      this.emailService.sendOrderStatusUpdate(customer.email, {
+        firstName: customer.firstName,
+        orderNumber: order.orderNumber,
+        status: status.toUpperCase(),
+        note,
+        trackingNumber: order.trackingNumber,
+      });
+    }
+
+    return this.getOrder(orderId, userId, role);
   }
 
   /**
@@ -408,6 +484,33 @@ export class OrdersService {
 
     await order.save();
 
+    // ── Email: notify customer of cancellation ──
+    const customer = await this.userModel.findById(userId).lean();
+    if (customer) {
+      this.emailService.sendOrderCancelled(customer.email, {
+        firstName: customer.firstName,
+        orderNumber: order.orderNumber,
+        reason,
+        total: order.total,
+      });
+    }
+
+    // ── Email: notify vendors of cancellation ──
+    const vendorIds = [
+      ...new Set(order.items.map((i: any) => i.vendorId.toString())),
+    ];
+    for (const vid of vendorIds) {
+      const vendor = await this.userModel.findById(vid).lean();
+      if (vendor) {
+        this.emailService.sendOrderStatusUpdate(vendor.email, {
+          firstName: vendor.vendorProfile?.businessName || vendor.firstName,
+          orderNumber: order.orderNumber,
+          status: 'CANCELLED',
+          note: reason || 'Cancelled by customer',
+        });
+      }
+    }
+
     return order;
   }
 
@@ -427,7 +530,6 @@ export class OrdersService {
     let delivered = 0;
 
     for (const order of orders) {
-      // Calculate vendor's revenue from this order
       const vendorItems = (order.items as any[]).filter(
         (item) => item.vendorId.toString() === vendorId,
       );
@@ -437,7 +539,6 @@ export class OrdersService {
       );
       totalRevenue += vendorRevenue;
 
-      // Count by status
       if (order.status === OrderStatus.PENDING) pending++;
       else if (order.status === OrderStatus.PROCESSING) processing++;
       else if (order.status === OrderStatus.SHIPPED) shipped++;

@@ -96,28 +96,30 @@ async function bootstrap() {
     }),
   );
 
-  // Swagger documentation
-  const config = new DocumentBuilder()
-    .setTitle('KmerCart API')
-    .setDescription('KmerCart E-Commerce Platform API Documentation')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .addTag('auth', 'Authentication endpoints')
-    .addTag('users', 'User management')
-    .addTag('products', 'Product management')
-    .addTag('categories', 'Category management')
-    .addTag('cart', 'Shopping cart')
-    .addTag('orders', 'Order management')
-    .addTag('reviews', 'Product reviews')
-    .addTag('vendors', 'Vendor dashboard')
-    .addTag('payouts', 'Vendor payouts')
-    .addTag('notifications', 'User notifications')
-    .addTag('payments', 'Payment processing')
-    .addTag('analytics', 'Analytics and reports')
-    .build();
+  // Swagger documentation (disabled in production to avoid API exposure)
+  if (configService.get('NODE_ENV') !== 'production') {
+    const config = new DocumentBuilder()
+      .setTitle('KmerCart API')
+      .setDescription('KmerCart E-Commerce Platform API Documentation')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .addTag('auth', 'Authentication endpoints')
+      .addTag('users', 'User management')
+      .addTag('products', 'Product management')
+      .addTag('categories', 'Category management')
+      .addTag('cart', 'Shopping cart')
+      .addTag('orders', 'Order management')
+      .addTag('reviews', 'Product reviews')
+      .addTag('vendors', 'Vendor dashboard')
+      .addTag('payouts', 'Vendor payouts')
+      .addTag('notifications', 'User notifications')
+      .addTag('payments', 'Payment processing')
+      .addTag('analytics', 'Analytics and reports')
+      .build();
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api/docs', app, document);
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('api/docs', app, document);
+  }
 
   const port = configService.get('PORT') || 3001;
   await app.listen(port);

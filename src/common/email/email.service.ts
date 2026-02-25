@@ -1,6 +1,36 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import {
+  welcomeEmail,
+  WelcomeEmailData,
+  verifyEmail,
+  VerifyEmailData,
+  passwordResetEmail,
+  PasswordResetData,
+  passwordChangedEmail,
+  PasswordChangedData,
+  orderConfirmationEmail,
+  OrderConfirmationData,
+  orderStatusUpdateEmail,
+  OrderStatusUpdateData,
+  orderCancelledEmail,
+  OrderCancelledData,
+  vendorNewOrderEmail,
+  VendorNewOrderData,
+  vendorWelcomeEmail,
+  VendorWelcomeData,
+  vendorApprovedEmail,
+  VendorApprovedData,
+  vendorRejectedEmail,
+  VendorRejectedData,
+  newReviewEmail,
+  NewReviewData,
+  payoutNotificationEmail,
+  PayoutNotificationData,
+  lowStockAlertEmail,
+  LowStockAlertData,
+} from './email.templates';
 
 export interface EmailOptions {
   to: string;
@@ -11,27 +41,64 @@ export interface EmailOptions {
 
 @Injectable()
 export class EmailService {
-  private transporter: nodemailer.Transporter;
+  private transporter: nodemailer.Transporter | null = null;
   private readonly logger = new Logger(EmailService.name);
   private readonly fromEmail: string;
   private readonly fromName: string;
+  private readonly frontendUrl: string;
+  private readonly isConfigured: boolean;
 
   constructor(private configService: ConfigService) {
-    this.fromEmail = this.configService.get<string>('SMTP_FROM_EMAIL') || 'noreply@kmercart.com';
-    this.fromName = this.configService.get<string>('SMTP_FROM_NAME') || 'KmerCart';
+    this.fromName =
+      this.configService.get<string>('SMTP_FROM_NAME') || 'KmerCart';
+    this.frontendUrl =
+      this.configService.get<string>('FRONTEND_URL') || 'http://localhost:3000';
 
-    this.transporter = nodemailer.createTransport({
-      host: this.configService.get<string>('SMTP_HOST'),
-      port: this.configService.get<number>('SMTP_PORT') || 587,
-      secure: this.configService.get<string>('SMTP_SECURE') === 'true',
-      auth: {
-        user: this.configService.get<string>('SMTP_USER'),
-        pass: this.configService.get<string>('SMTP_PASS'),
-      },
-    });
+    const smtpHost = this.configService.get<string>('SMTP_HOST');
+    const smtpUser = this.configService.get<string>('SMTP_USER');
+    const smtpPass = this.configService.get<string>('SMTP_PASS');
+    const portRaw = this.configService.get<string>('SMTP_PORT') ?? this.configService.get<number>('SMTP_PORT');
+    const port = typeof portRaw === 'string' ? parseInt(portRaw, 10) : (portRaw || 587);
+    const secure = this.configService.get<string>('SMTP_SECURE') === 'true';
+
+    this.fromEmail = smtpUser || this.configService.get<string>('SMTP_FROM_EMAIL') || 'noreply@kmercart.com';
+
+    if (smtpHost && smtpUser && smtpPass) {
+      this.isConfigured = true;
+      const isGmail = smtpHost.toLowerCase().includes('gmail');
+      this.transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: Number.isNaN(port) ? 587 : port,
+        secure: port === 465 || secure,
+        auth: {
+          user: smtpUser,
+          pass: smtpPass,
+        },
+        ...(isGmail && port === 587
+          ? { secure: false, requireTLS: true }
+          : {}),
+      });
+
+      this.transporter.verify().then(() => {
+        this.logger.log('SMTP connection verified successfully');
+      }).catch((err) => {
+        this.logger.error(`SMTP verification failed: ${err.message}. Emails may still work - check SMTP_USER/SMTP_PASS (e.g. Gmail App Password).`);
+      });
+    } else {
+      this.isConfigured = false;
+      this.logger.warn(
+        'SMTP not configured (SMTP_HOST, SMTP_USER, SMTP_PASS required). Auth/order emails will be skipped.',
+      );
+    }
   }
 
+  // ─── Core send method ──────────────────────────────────────────────
+
   async sendEmail(options: EmailOptions): Promise<boolean> {
+    if (!this.isConfigured || !this.transporter) {
+      this.logger.warn(`Email skipped (SMTP not configured): would send to ${options.to} - ${options.subject}`);
+      return false;
+    }
     try {
       await this.transporter.sendMail({
         from: `"${this.fromName}" <${this.fromEmail}>`,
@@ -41,106 +108,114 @@ export class EmailService {
         text: options.text || this.stripHtml(options.html),
       });
 
-      this.logger.log(`Email sent successfully to ${options.to}`);
+      this.logger.log(`Email sent to ${options.to}: ${options.subject}`);
       return true;
-    } catch (error) {
-      this.logger.error(`Failed to send email to ${options.to}:`, error.message);
+    } catch (error: any) {
+      const msg = error?.message || String(error);
+      this.logger.error(`Failed to send email to ${options.to}: ${msg}`);
+      if (error?.code) this.logger.error(`SMTP error code: ${error.code}`);
       return false;
     }
   }
 
-  async sendVerificationEmail(to: string, token: string, firstName: string): Promise<boolean> {
-    const frontendUrl = this.configService.get<string>('FRONTEND_URL') || 'http://localhost:3000';
-    const verificationUrl = `${frontendUrl}/verify-email?token=${token}`;
-
-    const html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Verify Your Email</title>
-      </head>
-      <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
-        <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; text-align: center; border-radius: 10px 10px 0 0;">
-          <h1 style="color: white; margin: 0;">KmerCart</h1>
-        </div>
-        <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px;">
-          <h2 style="color: #333;">Welcome, ${firstName}!</h2>
-          <p>Thank you for registering with KmerCart. Please verify your email address to activate your account.</p>
-          <div style="text-align: center; margin: 30px 0;">
-            <a href="${verificationUrl}" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 14px 30px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">
-              Verify Email Address
-            </a>
-          </div>
-          <p style="color: #666; font-size: 14px;">
-            If the button doesn't work, copy and paste this link into your browser:
-            <br>
-            <a href="${verificationUrl}" style="color: #667eea; word-break: break-all;">${verificationUrl}</a>
-          </p>
-          <p style="color: #666; font-size: 14px;">This link will expire in 24 hours.</p>
-          <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;">
-          <p style="color: #999; font-size: 12px; text-align: center;">
-            If you didn't create an account with KmerCart, please ignore this email.
-          </p>
-        </div>
-      </body>
-      </html>
-    `;
-
-    return this.sendEmail({
-      to,
-      subject: 'Verify Your Email - KmerCart',
-      html,
+  /**
+   * Send email and return promise (so callers can await and log).
+   */
+  private fire(to: string, template: { subject: string; html: string }): Promise<boolean> {
+    return this.sendEmail({ to, ...template }).catch((err) => {
+      this.logger.error(`Email failed for ${to}: ${err?.message || err}`);
+      return false;
     });
   }
 
-  async sendPasswordResetEmail(to: string, token: string, firstName: string): Promise<boolean> {
-    const frontendUrl = this.configService.get<string>('FRONTEND_URL') || 'http://localhost:3000';
-    const resetUrl = `${frontendUrl}/reset-password?token=${token}`;
+  // ─── Auth emails ──────────────────────────────────────────────────
 
-    const html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Reset Your Password</title>
-      </head>
-      <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
-        <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; text-align: center; border-radius: 10px 10px 0 0;">
-          <h1 style="color: white; margin: 0;">KmerCart</h1>
-        </div>
-        <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px;">
-          <h2 style="color: #333;">Password Reset Request</h2>
-          <p>Hi ${firstName},</p>
-          <p>We received a request to reset your password. Click the button below to create a new password:</p>
-          <div style="text-align: center; margin: 30px 0;">
-            <a href="${resetUrl}" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 14px 30px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">
-              Reset Password
-            </a>
-          </div>
-          <p style="color: #666; font-size: 14px;">
-            If the button doesn't work, copy and paste this link into your browser:
-            <br>
-            <a href="${resetUrl}" style="color: #667eea; word-break: break-all;">${resetUrl}</a>
-          </p>
-          <p style="color: #666; font-size: 14px;">This link will expire in 1 hour.</p>
-          <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;">
-          <p style="color: #999; font-size: 12px; text-align: center;">
-            If you didn't request a password reset, please ignore this email or contact support if you have concerns.
-          </p>
-        </div>
-      </body>
-      </html>
-    `;
-
-    return this.sendEmail({
+  sendWelcomeEmail(to: string, firstName: string): void {
+    this.fire(
       to,
-      subject: 'Reset Your Password - KmerCart',
-      html,
-    });
+      welcomeEmail({ firstName, frontendUrl: this.frontendUrl }),
+    );
   }
+
+  sendVerificationEmail(to: string, token: string, firstName: string): Promise<boolean> {
+    const verificationUrl = `${this.frontendUrl}/verify-email?token=${token}`;
+    return this.fire(to, verifyEmail({ firstName, verificationUrl }));
+  }
+
+  sendPasswordResetEmail(to: string, token: string, firstName: string): Promise<boolean> {
+    const resetUrl = `${this.frontendUrl}/reset-password?token=${token}`;
+    return this.fire(to, passwordResetEmail({ firstName, resetUrl }));
+  }
+
+  sendPasswordChangedEmail(to: string, firstName: string): void {
+    this.fire(
+      to,
+      passwordChangedEmail({ firstName, frontendUrl: this.frontendUrl }),
+    );
+  }
+
+  // ─── Order emails (customer) ──────────────────────────────────────
+
+  sendOrderConfirmation(to: string, data: Omit<OrderConfirmationData, 'orderUrl'>): void {
+    const orderUrl = `${this.frontendUrl}/orders`;
+    this.fire(to, orderConfirmationEmail({ ...data, orderUrl }));
+  }
+
+  sendOrderStatusUpdate(to: string, data: Omit<OrderStatusUpdateData, 'orderUrl'>): void {
+    const orderUrl = `${this.frontendUrl}/orders`;
+    this.fire(to, orderStatusUpdateEmail({ ...data, orderUrl }));
+  }
+
+  sendOrderCancelled(to: string, data: Omit<OrderCancelledData, 'orderUrl'>): void {
+    const orderUrl = `${this.frontendUrl}`;
+    this.fire(to, orderCancelledEmail({ ...data, orderUrl }));
+  }
+
+  // ─── Order emails (vendor) ────────────────────────────────────────
+
+  sendVendorNewOrder(to: string, data: Omit<VendorNewOrderData, 'dashboardUrl'>): void {
+    const dashboardUrl = `${this.frontendUrl}/vendor/orders`;
+    this.fire(to, vendorNewOrderEmail({ ...data, dashboardUrl }));
+  }
+
+  // ─── Vendor emails ────────────────────────────────────────────────
+
+  sendVendorWelcome(to: string, data: Omit<VendorWelcomeData, 'dashboardUrl'>): void {
+    const dashboardUrl = `${this.frontendUrl}/vendor/dashboard`;
+    this.fire(to, vendorWelcomeEmail({ ...data, dashboardUrl }));
+  }
+
+  sendVendorApproved(to: string, data: Omit<VendorApprovedData, 'dashboardUrl'>): void {
+    const dashboardUrl = `${this.frontendUrl}/vendor/dashboard`;
+    this.fire(to, vendorApprovedEmail({ ...data, dashboardUrl }));
+  }
+
+  sendVendorRejected(to: string, data: Omit<VendorRejectedData, 'frontendUrl'>): void {
+    this.fire(to, vendorRejectedEmail({ ...data, frontendUrl: this.frontendUrl }));
+  }
+
+  // ─── Review emails ────────────────────────────────────────────────
+
+  sendNewReviewNotification(to: string, data: Omit<NewReviewData, 'dashboardUrl'>): void {
+    const dashboardUrl = `${this.frontendUrl}/vendor/reviews`;
+    this.fire(to, newReviewEmail({ ...data, dashboardUrl }));
+  }
+
+  // ─── Payout emails ───────────────────────────────────────────────
+
+  sendPayoutNotification(to: string, data: Omit<PayoutNotificationData, 'dashboardUrl'>): void {
+    const dashboardUrl = `${this.frontendUrl}/vendor/payouts`;
+    this.fire(to, payoutNotificationEmail({ ...data, dashboardUrl }));
+  }
+
+  // ─── Stock alerts ─────────────────────────────────────────────────
+
+  sendLowStockAlert(to: string, data: Omit<LowStockAlertData, 'dashboardUrl'>): void {
+    const dashboardUrl = `${this.frontendUrl}/vendor/products`;
+    this.fire(to, lowStockAlertEmail({ ...data, dashboardUrl }));
+  }
+
+  // ─── Util ─────────────────────────────────────────────────────────
 
   private stripHtml(html: string): string {
     return html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();

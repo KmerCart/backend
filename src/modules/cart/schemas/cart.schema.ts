@@ -40,5 +40,4 @@ export class Cart {
 export type CartDocument = Cart & Document;
 export const CartSchema = SchemaFactory.createForClass(Cart);
 
-// Indexes
-CartSchema.index({ userId: 1 });
+// Indexes (userId has unique: true in @Prop, so no duplicate index)

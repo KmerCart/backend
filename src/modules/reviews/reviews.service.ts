@@ -10,9 +10,11 @@ import { Model, Types } from 'mongoose';
 import { Review, ReviewDocument } from './schemas/review.schema';
 import { Product } from '../products/schemas/product.schema';
 import { Order } from '../orders/schemas/order.schema';
+import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateReviewDto } from './dto/create-review.dto';
 import { UpdateReviewDto } from './dto/update-review.dto';
 import { VendorResponseDto } from './dto/vendor-response.dto';
+import { EmailService } from '../../common/email/email.service';
 
 @Injectable()
 export class ReviewsService {
@@ -20,6 +22,8 @@ export class ReviewsService {
     @InjectModel(Review.name) private reviewModel: Model<ReviewDocument>,
     @InjectModel(Product.name) private productModel: Model<Product>,
     @InjectModel(Order.name) private orderModel: Model<Order>,
+    @InjectModel(User.name) private userModel: Model<UserDocument>,
+    private emailService: EmailService,
   ) {}
 
   /**
@@ -79,6 +83,20 @@ export class ReviewsService {
 
     // Update product rating
     await this.updateProductRating(productId);
+
+    // ── Email: notify vendor of new review ──
+    const reviewer = await this.userModel.findById(userId).lean();
+    const vendor = await this.userModel.findById(product.vendorId).lean();
+
+    if (vendor && reviewer) {
+      this.emailService.sendNewReviewNotification(vendor.email, {
+        vendorName: vendor.vendorProfile?.businessName || vendor.firstName,
+        productName: product.name,
+        reviewerName: `${reviewer.firstName} ${reviewer.lastName}`,
+        rating: reviewData.rating,
+        comment: reviewData.comment || '',
+      });
+    }
 
     return this.reviewModel
       .findById(review._id)
