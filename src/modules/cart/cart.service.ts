@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -70,54 +71,79 @@ export class CartService {
       );
     }
 
-    let cart = await this.cartModel.findOne({
-      userId: new Types.ObjectId(userId),
-    });
+    const userOid = new Types.ObjectId(userId);
+    const productOid = new Types.ObjectId(productId);
 
-    if (!cart) {
-      // Create new cart
-      cart = await this.cartModel.create({
-        userId: new Types.ObjectId(userId),
-        items: [
-          {
-            productId: new Types.ObjectId(productId),
-            quantity,
-            price: product.price,
+    // Atomic writes only: concurrent "add to cart" requests for the same product
+    // used to each read the cart, see no line for it, and push duplicate lines.
+    await this.ensureCart(userOid);
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      // 1. Product already in cart (and stock allows it): bump that line.
+      const incremented = await this.cartModel.updateOne(
+        {
+          userId: userOid,
+          items: {
+            $elemMatch: {
+              productId: productOid,
+              quantity: { $lte: product.stock - quantity },
+            },
           },
-        ],
-      });
-    } else {
-      // Check if product already in cart
-      const existingItemIndex = cart.items.findIndex(
-        (item) => item.productId.toString() === productId,
+        },
+        {
+          $inc: { 'items.$.quantity': quantity },
+          $set: { 'items.$.price': product.price },
+        },
       );
+      if (incremented.matchedCount > 0) return this.getCart(userId);
 
-      if (existingItemIndex > -1) {
-        // Update quantity
-        const newQuantity = cart.items[existingItemIndex].quantity + quantity;
+      // 2. Product not in cart yet: add a single line for it.
+      const pushed = await this.cartModel.updateOne(
+        { userId: userOid, 'items.productId': { $ne: productOid } },
+        {
+          $push: {
+            items: {
+              productId: productOid,
+              quantity,
+              price: product.price,
+              addedAt: new Date(),
+            },
+          },
+        },
+      );
+      if (pushed.matchedCount > 0) return this.getCart(userId);
 
-        if (product.stock < newQuantity) {
-          throw new BadRequestException(
-            `Only ${product.stock} items available in stock`,
-          );
-        }
-
-        cart.items[existingItemIndex].quantity = newQuantity;
-        cart.items[existingItemIndex].price = product.price;
-      } else {
-        // Add new item
-        cart.items.push({
-          productId: new Types.ObjectId(productId),
-          quantity,
-          price: product.price,
-          addedAt: new Date(),
-        } as CartItem);
+      // 3. The line exists but could not be incremented: either stock would be
+      //    exceeded, or another request added the line in between (retry).
+      const existing = await this.cartModel
+        .findOne(
+          { userId: userOid, 'items.productId': productOid },
+          { 'items.$': 1 },
+        )
+        .lean();
+      const currentQty = existing?.items?.[0]?.quantity ?? 0;
+      if (currentQty + quantity > product.stock) {
+        throw new BadRequestException(
+          `Only ${product.stock} items available in stock`,
+        );
       }
-
-      await cart.save();
     }
 
-    return this.getCart(userId);
+    throw new ConflictException('Cart was updated concurrently, please try again');
+  }
+
+  /** Create the user's (empty) cart if it does not exist yet, safely under concurrency. */
+  private async ensureCart(userOid: Types.ObjectId): Promise<void> {
+    try {
+      await this.cartModel.updateOne(
+        { userId: userOid },
+        { $setOnInsert: { userId: userOid, items: [] } },
+        { upsert: true },
+      );
+    } catch (error: any) {
+      // Two simultaneous upserts can race on the unique userId index; the cart exists either way.
+      if (error?.code !== 11000) throw error;
+    }
   }
 
   /**

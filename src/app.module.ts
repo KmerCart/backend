@@ -18,6 +18,7 @@ import { PayoutsModule } from './modules/payouts/payouts.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { CouponsModule } from './modules/coupons/coupons.module';
 import { ReturnsModule } from './modules/returns/returns.module';
+import { SettingsModule } from './modules/settings/settings.module';
 import { LoggerModule } from './common/logger/logger.module';
 import { EmailModule } from './common/email/email.module';
 import { CacheModule } from './common/cache/cache.module';
@@ -59,6 +60,7 @@ import { HealthController } from './health.controller';
     LoggerModule,
     EmailModule,
     CacheModule,
+    SettingsModule,
 
     // Feature modules
     AuthModule,

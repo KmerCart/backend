@@ -5,7 +5,7 @@ import {
   IsString,
   MinLength,
   Matches,
-  IsEnum,
+  IsIn,
   IsOptional,
   ValidateNested,
 } from 'class-validator';
@@ -109,10 +109,11 @@ export class RegisterDto {
   @IsNotEmpty({ message: 'Last name is required' })
   lastName: string;
 
-  @ApiProperty({ enum: UserRole, example: UserRole.CUSTOMER })
-  @IsEnum(UserRole, { message: 'Role must be either customer, vendor, or admin' })
+  // Admin accounts can never be self-registered; they are created directly in the database.
+  @ApiProperty({ enum: [UserRole.CUSTOMER, UserRole.VENDOR], example: UserRole.CUSTOMER })
+  @IsIn([UserRole.CUSTOMER, UserRole.VENDOR], { message: 'Role must be either customer or vendor' })
   @IsOptional()
-  role?: UserRole;
+  role?: UserRole.CUSTOMER | UserRole.VENDOR;
 
   @ApiProperty({ type: VendorProfileDto, required: false })
   @ValidateNested()

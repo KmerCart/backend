@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsNumber, Min, IsOptional } from 'class-validator';
+import { IsString, IsInt, Min, IsOptional } from 'class-validator';
 
 export class AddToCartDto {
   @ApiProperty()
@@ -7,7 +7,7 @@ export class AddToCartDto {
   productId: string;
 
   @ApiProperty({ default: 1 })
-  @IsNumber()
+  @IsInt()
   @Min(1)
   @IsOptional()
   quantity?: number = 1;

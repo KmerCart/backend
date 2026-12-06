@@ -201,8 +201,33 @@ function orderTotals(subtotal: number, tax: number, shipping: number, discount: 
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
-function formatCurrency(amount: number, currency = 'CFA'): string {
-  return `${Math.round(amount).toLocaleString()} ${currency}`;
+interface EmailCurrencyFormat {
+  symbol: string;
+  position: 'before' | 'after';
+  decimals: number;
+}
+
+// Kept in sync with the admin-managed store currency by SettingsService.
+let emailCurrency: EmailCurrencyFormat = { symbol: 'CFA', position: 'after', decimals: 0 };
+
+export function setEmailCurrency(currency: EmailCurrencyFormat): void {
+  emailCurrency = {
+    symbol: currency.symbol,
+    position: currency.position,
+    decimals: currency.decimals,
+  };
+}
+
+function formatCurrency(amount: number): string {
+  const { symbol, position, decimals } = emailCurrency;
+  const number = Number(amount || 0).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  if (position === 'before') {
+    return symbol.length > 1 ? `${symbol} ${number}` : `${symbol}${number}`;
+  }
+  return `${number} ${symbol}`;
 }
 
 function formatDate(date: Date | string): string {
@@ -623,7 +648,7 @@ export function payoutNotificationEmail(data: PayoutNotificationData): { subject
     ${paragraph(`Hi ${data.vendorName}, your payout has been processed and is on its way to your bank account.`)}
 
     ${infoTable([
-      { label: 'Amount', value: `<strong style="color:${BRAND.green};">${formatCurrency(data.amount, data.currency || 'CFA')}</strong>` },
+      { label: 'Amount', value: `<strong style="color:${BRAND.green};">${formatCurrency(data.amount)}</strong>` },
       { label: 'Period', value: `${formatDate(data.period.startDate)} — ${formatDate(data.period.endDate)}` },
       { label: 'Processed on', value: formatDate(data.payoutDate) },
       ...(data.transactionId ? [{ label: 'Transaction ID', value: data.transactionId }] : []),
@@ -634,7 +659,7 @@ export function payoutNotificationEmail(data: PayoutNotificationData): { subject
   `;
 
   return {
-    subject: `Payout of ${formatCurrency(data.amount, data.currency || 'CFA')} processed - ${BRAND.name}`,
+    subject: `Payout of ${formatCurrency(data.amount)} processed - ${BRAND.name}`,
     html: layout(content, 'Your payout has been processed'),
   };
 }

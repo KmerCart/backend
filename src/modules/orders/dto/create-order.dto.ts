@@ -53,12 +53,12 @@ export class CreateOrderDto {
   @IsOptional()
   billingAddress?: ShippingAddressDto;
 
-  @ApiProperty({ required: false })
+  @ApiProperty({ required: false, deprecated: true, description: 'Ignored: shipping is free on all orders' })
   @IsNumber()
   @IsOptional()
   shippingCost?: number;
 
-  @ApiProperty({ required: false })
+  @ApiProperty({ required: false, deprecated: true, description: 'Ignored: discounts are computed by the server' })
   @IsNumber()
   @IsOptional()
   discount?: number;

@@ -9,6 +9,7 @@ import { Payout, PayoutDocument, PayoutStatus } from './schemas/payout.schema';
 import { Order, OrderStatus } from '../orders/schemas/order.schema';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { EmailService } from '../../common/email/email.service';
+import { SettingsService } from '../settings/settings.service';
 
 @Injectable()
 export class PayoutsService {
@@ -17,6 +18,7 @@ export class PayoutsService {
     @InjectModel(Order.name) private orderModel: Model<Order>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     private emailService: EmailService,
+    private settingsService: SettingsService,
   ) {}
 
   /**
@@ -87,19 +89,38 @@ export class PayoutsService {
     const commission = pendingAmount * commissionRate;
     const netAmount = pendingAmount - commission;
 
-    // Total paid out
-    const totalPaidAgg = await this.payoutModel.aggregate([
-      { $match: { vendorId: vendorOid, status: PayoutStatus.COMPLETED } },
-      { $group: { _id: null, total: { $sum: '$amount' } } },
+    // Paid out (completed) and requested-but-not-yet-paid (pending/processing) payouts
+    const payoutTotals = await this.payoutModel.aggregate([
+      {
+        $match: {
+          vendorId: vendorOid,
+          status: { $in: [PayoutStatus.COMPLETED, PayoutStatus.PENDING, PayoutStatus.PROCESSING] },
+        },
+      },
+      { $group: { _id: '$status', total: { $sum: '$amount' } } },
     ]);
+    const sumFor = (...statuses: PayoutStatus[]) =>
+      payoutTotals
+        .filter((t) => statuses.includes(t._id))
+        .reduce((sum, t) => sum + t.total, 0);
+
+    const totalPaidOut = sumFor(PayoutStatus.COMPLETED);
+    const pendingPayoutAmount = sumFor(PayoutStatus.PENDING, PayoutStatus.PROCESSING);
+    const availableBalance = Math.round(netAmount);
 
     return {
       pendingAmount: Math.round(pendingAmount),
       commission: Math.round(commission),
       commissionRate,
-      netAmount: Math.round(netAmount),
+      netAmount: availableBalance,
       pendingOrderCount: orderIds.length,
-      totalPaidOut: totalPaidAgg[0]?.total || 0,
+      totalPaidOut,
+      // Amount the vendor can request now (delivered, unpaid orders minus commission)
+      availableBalance,
+      // Already requested, awaiting admin processing
+      pendingPayoutAmount,
+      // Lifetime net earnings: paid out + requested + still available
+      totalEarnings: totalPaidOut + pendingPayoutAmount + availableBalance,
     };
   }
 
@@ -149,10 +170,12 @@ export class PayoutsService {
     const now = new Date();
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
+    const { code: currency } = await this.settingsService.getCurrency();
+
     const payout = await this.payoutModel.create({
       vendorId: vendorOid,
       amount: earnings.netAmount,
-      currency: 'CFA',
+      currency,
       status: PayoutStatus.PENDING,
       paymentMethod: 'bank_transfer',
       orders: eligibleOrders.map((o) => (o as any)._id),

@@ -12,6 +12,7 @@ import { Product } from '../products/schemas/product.schema';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { EmailService } from '../../common/email/email.service';
+import { SettingsService } from '../settings/settings.service';
 
 @Injectable()
 export class OrdersService {
@@ -21,6 +22,7 @@ export class OrdersService {
     @InjectModel(Product.name) private productModel: Model<Product>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     private emailService: EmailService,
+    private settingsService: SettingsService,
   ) {}
 
   /**
@@ -140,12 +142,16 @@ export class OrdersService {
       // Calculate totals
       const taxRate = 0.08;
       const tax = subtotal * taxRate;
-      const shippingCost = createOrderDto.shippingCost || 0;
-      const discount = createOrderDto.discount || 0;
+      // Shipping is free on all orders; never trust a client-supplied shipping cost.
+      const shippingCost = 0;
+      // Never trust a client-supplied discount. Coupons aren't applied at checkout yet;
+      // when they are, compute the discount here from a server-validated coupon code.
+      const discount = 0;
       const total = subtotal + tax + shippingCost - discount;
 
       // Generate order number
       const orderNumber = await this.generateOrderNumber();
+      const { code: currency } = await this.settingsService.getCurrency();
 
       // Create order
       const order = await this.orderModel.create({
@@ -158,7 +164,7 @@ export class OrdersService {
         shippingCost,
         discount,
         total,
-        currency: 'CFA',
+        currency,
         status: OrderStatus.PENDING,
         paymentStatus: PaymentStatus.PENDING,
         paymentMethod: createOrderDto.paymentMethod,
@@ -367,7 +373,9 @@ export class OrdersService {
       return order;
     }
 
-    if (role === 'customer' && order.customerId.toString() !== userId) {
+    // customerId is populated above, so compare its _id (toString() on the populated doc isn't the id)
+    const customerId = (order.customerId as any)?._id ?? order.customerId;
+    if (role === 'customer' && customerId?.toString() !== userId) {
       throw new ForbiddenException('Access denied');
     }
 

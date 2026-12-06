@@ -52,7 +52,8 @@ export class AuthService {
     const user = await this.userModel.create({
       email,
       password: hashedPassword,
-      role: role || UserRole.CUSTOMER,
+      // Never trust the client with privileged roles: only vendor or customer.
+      role: role === UserRole.VENDOR ? UserRole.VENDOR : UserRole.CUSTOMER,
       vendorProfile: vendorProfile ?? undefined,
       ...userData,
       isEmailVerified: false,

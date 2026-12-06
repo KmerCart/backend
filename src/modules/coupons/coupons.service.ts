@@ -8,11 +8,13 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Coupon, CouponDocument, CouponType } from './schemas/coupon.schema';
 import { CreateCouponDto, UpdateCouponDto, ApplyCouponDto } from './dto/coupon.dto';
+import { SettingsService } from '../settings/settings.service';
 
 @Injectable()
 export class CouponsService {
   constructor(
     @InjectModel(Coupon.name) private couponModel: Model<CouponDocument>,
+    private settingsService: SettingsService,
   ) {}
 
   async create(dto: CreateCouponDto, vendorId?: string): Promise<CouponDocument> {
@@ -92,7 +94,7 @@ export class CouponsService {
 
     if (coupon.minimumOrderAmount && dto.orderTotal < coupon.minimumOrderAmount) {
       throw new BadRequestException(
-        `Minimum order amount of ${coupon.minimumOrderAmount} CFA required`,
+        `Minimum order amount of ${await this.settingsService.formatAmount(coupon.minimumOrderAmount)} required`,
       );
     }
 
