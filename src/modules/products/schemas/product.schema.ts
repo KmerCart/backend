@@ -91,6 +91,17 @@ export class ProductVariant {
 
 export const ProductVariantSchema = SchemaFactory.createForClass(ProductVariant);
 
+/**
+ * Admin moderation state. Invariant: a product is only ever `isActive` once approved,
+ * so every public query (which filters on isActive) automatically hides pending/rejected products.
+ * Products without the field (created before moderation existed) count as approved.
+ */
+export enum ProductApprovalStatus {
+  PENDING = 'pending',
+  APPROVED = 'approved',
+  REJECTED = 'rejected',
+}
+
 @Schema({ timestamps: true })
 export class Product {
   @ApiProperty({ type: String })
@@ -176,6 +187,23 @@ export class Product {
   @ApiProperty()
   @Prop({ default: true })
   isActive: boolean;
+
+  @ApiProperty({ enum: ProductApprovalStatus })
+  @Prop({
+    type: String,
+    enum: Object.values(ProductApprovalStatus),
+    default: ProductApprovalStatus.APPROVED,
+    index: true,
+  })
+  approvalStatus: ProductApprovalStatus;
+
+  @ApiProperty({ required: false, description: 'Why the admin rejected the product' })
+  @Prop()
+  rejectionReason?: string;
+
+  @ApiProperty({ required: false })
+  @Prop()
+  reviewedAt?: Date;
 
   @ApiProperty()
   @Prop({ default: 0, min: 0, max: 5 })

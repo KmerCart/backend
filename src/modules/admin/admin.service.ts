@@ -1,9 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { User, UserDocument, UserRole } from '../users/schemas/user.schema';
 import { Order } from '../orders/schemas/order.schema';
-import { Product } from '../products/schemas/product.schema';
+import { Product, ProductApprovalStatus } from '../products/schemas/product.schema';
 import { Category } from '../categories/schemas/category.schema';
 import { EmailService } from '../../common/email/email.service';
 import { CacheService } from '../../common/cache/cache.service';
@@ -372,7 +372,13 @@ export class AdminService {
 
   // ─── Product management ─────────────────────────────────────────────
 
-  async getAllProducts(page = 1, limit = 20, search?: string, featured?: boolean) {
+  async getAllProducts(
+    page = 1,
+    limit = 20,
+    search?: string,
+    featured?: boolean,
+    approvalStatus?: string,
+  ) {
     const skip = (page - 1) * limit;
     const filter: any = {};
     if (search) {
@@ -383,8 +389,19 @@ export class AdminService {
       ];
     }
     if (featured !== undefined) filter.isFeatured = featured;
+    if (
+      approvalStatus === ProductApprovalStatus.PENDING ||
+      approvalStatus === ProductApprovalStatus.REJECTED
+    ) {
+      filter.approvalStatus = approvalStatus;
+    } else if (approvalStatus === ProductApprovalStatus.APPROVED) {
+      // Products created before moderation existed have no approvalStatus and count as approved
+      filter.approvalStatus = {
+        $nin: [ProductApprovalStatus.PENDING, ProductApprovalStatus.REJECTED],
+      };
+    }
 
-    const [products, total] = await Promise.all([
+    const [products, total, pendingCount] = await Promise.all([
       this.productModel.find(filter)
         .populate('vendorId', 'firstName lastName vendorProfile.businessName')
         .sort({ createdAt: -1 })
@@ -392,12 +409,61 @@ export class AdminService {
         .limit(limit)
         .lean(),
       this.productModel.countDocuments(filter),
+      this.productModel.countDocuments({ approvalStatus: ProductApprovalStatus.PENDING }),
     ]);
 
     return {
       products,
       pagination: { total, page, limit, pages: Math.ceil(total / limit) },
+      pendingCount,
     };
+  }
+
+  /**
+   * Approve a pending vendor product: it becomes visible in the store.
+   */
+  async approveProduct(productId: string) {
+    const product = await this.findPendingProduct(productId);
+    product.approvalStatus = ProductApprovalStatus.APPROVED;
+    product.isActive = true;
+    product.rejectionReason = undefined;
+    product.reviewedAt = new Date();
+    await product.save();
+
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
+    return { message: 'Product approved', product };
+  }
+
+  /**
+   * Reject a pending vendor product. It stays hidden; the vendor sees the reason
+   * and editing the product resubmits it for review.
+   */
+  async rejectProduct(productId: string, reason: string) {
+    const product = await this.findPendingProduct(productId);
+    product.approvalStatus = ProductApprovalStatus.REJECTED;
+    product.isActive = false;
+    product.rejectionReason = reason.trim();
+    product.reviewedAt = new Date();
+    await product.save();
+
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
+    return { message: 'Product rejected', product };
+  }
+
+  private async findPendingProduct(productId: string) {
+    if (!Types.ObjectId.isValid(productId)) {
+      throw new NotFoundException('Product not found');
+    }
+    const product = await this.productModel.findById(productId);
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+    if (product.approvalStatus !== ProductApprovalStatus.PENDING) {
+      throw new BadRequestException('Only products pending approval can be approved or rejected');
+    }
+    return product;
   }
 
   async syncCategoryProductCounts() {

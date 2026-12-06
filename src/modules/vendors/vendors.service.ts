@@ -7,7 +7,11 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { User, UserDocument } from '../users/schemas/user.schema';
-import { Product, ProductDocument } from '../products/schemas/product.schema';
+import {
+  Product,
+  ProductDocument,
+  ProductApprovalStatus,
+} from '../products/schemas/product.schema';
 import { Order, OrderDocument, OrderStatus } from '../orders/schemas/order.schema';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
@@ -130,6 +134,9 @@ export class VendorsService {
       ...createProductDto,
       vendorId: new Types.ObjectId(vendorId),
       slug,
+      // New vendor products wait for admin approval and stay hidden from the store until then
+      approvalStatus: ProductApprovalStatus.PENDING,
+      isActive: false,
     });
 
     const saved = await product.save();
@@ -232,7 +239,20 @@ export class VendorsService {
         .replace(/^-|-$/g, '');
     }
 
+    const wasApproved =
+      (product.approvalStatus ?? ProductApprovalStatus.APPROVED) === ProductApprovalStatus.APPROVED;
+
     Object.assign(product, updateProductDto);
+
+    if (!wasApproved) {
+      // Vendors can't publish an unapproved product themselves; editing a rejected one resubmits it
+      product.isActive = false;
+      if (product.approvalStatus === ProductApprovalStatus.REJECTED) {
+        product.approvalStatus = ProductApprovalStatus.PENDING;
+        product.rejectionReason = undefined;
+      }
+    }
+
     await product.save();
 
     await this.cacheService.invalidateProduct(productId);
@@ -252,6 +272,11 @@ export class VendorsService {
 
     // Soft delete by setting isActive to false
     product.isActive = false;
+    if (product.approvalStatus === ProductApprovalStatus.PENDING) {
+      // Take it out of the admin review queue so approving it can't bring a deleted product back
+      product.approvalStatus = ProductApprovalStatus.REJECTED;
+      product.rejectionReason = 'Withdrawn by vendor';
+    }
     await product.save();
 
     await this.cacheService.invalidateProduct(productId);

@@ -12,6 +12,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@ne
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { AdminService } from './admin.service';
+import { RejectProductDto } from './dto/reject-product.dto';
 
 @ApiTags('Admin')
 @Controller('admin')
@@ -125,13 +126,35 @@ export class AdminController {
   @ApiQuery({ name: 'limit', required: false })
   @ApiQuery({ name: 'search', required: false })
   @ApiQuery({ name: 'featured', required: false })
+  @ApiQuery({ name: 'approvalStatus', required: false, enum: ['pending', 'approved', 'rejected'] })
   async getAllProducts(
     @Query('page') page?: number,
     @Query('limit') limit?: number,
     @Query('search') search?: string,
     @Query('featured') featured?: string,
+    @Query('approvalStatus') approvalStatus?: string,
   ) {
-    return this.adminService.getAllProducts(page || 1, limit || 20, search, featured === 'true' ? true : featured === 'false' ? false : undefined);
+    return this.adminService.getAllProducts(
+      page || 1,
+      limit || 20,
+      search,
+      featured === 'true' ? true : featured === 'false' ? false : undefined,
+      approvalStatus,
+    );
+  }
+
+  @Patch('products/:id/approve')
+  @ApiOperation({ summary: 'Approve a pending vendor product (makes it visible in the store)' })
+  @ApiResponse({ status: 200, description: 'Product approved' })
+  async approveProduct(@Param('id') productId: string) {
+    return this.adminService.approveProduct(productId);
+  }
+
+  @Patch('products/:id/reject')
+  @ApiOperation({ summary: 'Reject a pending vendor product with a reason for the vendor' })
+  @ApiResponse({ status: 200, description: 'Product rejected' })
+  async rejectProduct(@Param('id') productId: string, @Body() dto: RejectProductDto) {
+    return this.adminService.rejectProduct(productId, dto.reason);
   }
 
   @Patch('products/:id/feature')
