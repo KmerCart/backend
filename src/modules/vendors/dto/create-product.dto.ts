@@ -141,7 +141,11 @@ export class CreateProductDto {
   @IsOptional()
   tags?: string[];
 
-  @ApiProperty()
+  @ApiProperty({
+    required: false,
+    deprecated: true,
+    description: 'Ignored: only admins can feature products',
+  })
   @IsBoolean()
   @IsOptional()
   isFeatured?: boolean;

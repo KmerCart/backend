@@ -137,6 +137,8 @@ export class VendorsService {
       // New vendor products wait for admin approval and stay hidden from the store until then
       approvalStatus: ProductApprovalStatus.PENDING,
       isActive: false,
+      // Only admins can feature products (PATCH /admin/products/:id/feature)
+      isFeatured: false,
     });
 
     const saved = await product.save();
@@ -241,6 +243,9 @@ export class VendorsService {
 
     const wasApproved =
       (product.approvalStatus ?? ProductApprovalStatus.APPROVED) === ProductApprovalStatus.APPROVED;
+
+    // Only admins can feature products; keep whatever the admin set
+    delete updateProductDto.isFeatured;
 
     Object.assign(product, updateProductDto);
 
