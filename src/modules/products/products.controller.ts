@@ -10,6 +10,7 @@ import {
   ParseIntPipe,
   DefaultValuePipe,
   UseGuards,
+  Req,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -263,9 +264,11 @@ export class ProductsController {
   @ApiParam({ name: 'id', description: 'Product ID' })
   @ApiResponse({ status: 201, description: 'Variant added successfully' })
   async addVariant(
+    @Req() req: any,
     @Param('id') productId: string,
     @Body() createVariantDto: CreateVariantDto,
   ) {
+    await this.productsService.assertCanManageProduct(productId, req.user);
     return this.productsService.addVariant(productId, createVariantDto);
   }
 
@@ -276,9 +279,11 @@ export class ProductsController {
   @ApiParam({ name: 'id', description: 'Product ID' })
   @ApiResponse({ status: 201, description: 'Variants added successfully' })
   async bulkCreateVariants(
+    @Req() req: any,
     @Param('id') productId: string,
     @Body() bulkDto: BulkCreateVariantsDto,
   ) {
+    await this.productsService.assertCanManageProduct(productId, req.user);
     return this.productsService.bulkCreateVariants(productId, bulkDto.variants);
   }
 
@@ -316,10 +321,12 @@ export class ProductsController {
   @ApiParam({ name: 'variantId', description: 'Variant ID' })
   @ApiResponse({ status: 200, description: 'Variant updated successfully' })
   async updateVariant(
+    @Req() req: any,
     @Param('id') productId: string,
     @Param('variantId') variantId: string,
     @Body() updateDto: UpdateVariantDto,
   ) {
+    await this.productsService.assertCanManageProduct(productId, req.user);
     return this.productsService.updateVariant(productId, variantId, updateDto);
   }
 
@@ -331,9 +338,11 @@ export class ProductsController {
   @ApiParam({ name: 'variantId', description: 'Variant ID' })
   @ApiResponse({ status: 200, description: 'Variant deleted successfully' })
   async deleteVariant(
+    @Req() req: any,
     @Param('id') productId: string,
     @Param('variantId') variantId: string,
   ) {
+    await this.productsService.assertCanManageProduct(productId, req.user);
     await this.productsService.deleteVariant(productId, variantId);
     return { success: true, message: 'Variant deleted successfully' };
   }

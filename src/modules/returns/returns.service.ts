@@ -50,7 +50,19 @@ export class ReturnsService {
     // Get first vendor from items
     const vendorId = order.items[0]?.vendorId;
 
-    const refundAmount = dto.items.reduce(
+    // Price and quantity come from the order itself, never from the client
+    const items = dto.items.map((item) => {
+      const ordered = order.items.find((i: any) => i.productId?.toString() === item.productId);
+      if (!ordered) {
+        throw new BadRequestException(`Product ${item.productId} is not part of this order`);
+      }
+      if (item.quantity < 1 || item.quantity > ordered.quantity) {
+        throw new BadRequestException(`Invalid return quantity for ${ordered.name}`);
+      }
+      return { ...item, productName: ordered.name, price: ordered.price };
+    });
+
+    const refundAmount = items.reduce(
       (sum, item) => sum + item.price * item.quantity,
       0,
     );
@@ -61,7 +73,7 @@ export class ReturnsService {
       orderNumber: order.orderNumber,
       customerId: new Types.ObjectId(customerId),
       vendorId: vendorId,
-      items: dto.items.map((item) => ({
+      items: items.map((item) => ({
         ...item,
         productId: new Types.ObjectId(item.productId),
       })),
@@ -129,9 +141,15 @@ export class ReturnsService {
     };
   }
 
-  async findById(id: string): Promise<ReturnDocument> {
+  async findById(id: string, user?: { id: string; role: string }): Promise<ReturnDocument> {
+    if (!Types.ObjectId.isValid(id)) throw new NotFoundException('Return request not found');
     const ret = await this.returnModel.findById(id);
     if (!ret) throw new NotFoundException('Return request not found');
+    if (user && user.role !== 'admin') {
+      const isCustomer = ret.customerId?.toString() === user.id;
+      const isVendor = user.role === 'vendor' && ret.vendorId?.toString() === user.id;
+      if (!isCustomer && !isVendor) throw new ForbiddenException('Access denied');
+    }
     return ret;
   }
 

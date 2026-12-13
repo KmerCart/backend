@@ -92,8 +92,8 @@ export class ReturnsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get return request by ID' })
-  async findById(@Param('id') id: string) {
-    return this.returnsService.findById(id);
+  async findById(@Param('id') id: string, @Req() req: any) {
+    return this.returnsService.findById(id, req.user);
   }
 
   @Put(':id/status')

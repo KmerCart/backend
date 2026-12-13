@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as sharp from 'sharp';
 import * as path from 'path';
@@ -160,6 +160,10 @@ export class UploadService {
    * Delete all versions of an image
    */
   async deleteImage(fileId: string): Promise<void> {
+    // Exact UUID only: a short prefix would otherwise match (and delete) many files
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(fileId)) {
+      throw new BadRequestException('Invalid image ID');
+    }
     const patterns = [
       `${fileId}-original.*`,
       `${fileId}-thumbnail.*`,
@@ -171,7 +175,7 @@ export class UploadService {
       const files = await fs.readdir(this.uploadDir);
 
       for (const file of files) {
-        if (file.startsWith(fileId)) {
+        if (file.startsWith(`${fileId}-`)) {
           await fs.unlink(path.join(this.uploadDir, file)).catch(() => {});
         }
       }

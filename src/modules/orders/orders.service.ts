@@ -124,7 +124,9 @@ export class OrdersService {
           quantity: cartItem.quantity,
         });
 
-        const itemTotal = cartItem.quantity * cartItem.price;
+        // Charge the product's current price, not the price saved when it was added to the cart
+        const unitPrice = reservedProduct.price;
+        const itemTotal = cartItem.quantity * unitPrice;
         subtotal += itemTotal;
 
         orderItems.push({
@@ -133,7 +135,7 @@ export class OrdersService {
           name: product.name,
           image: product.mainImage || product.images[0],
           quantity: cartItem.quantity,
-          price: cartItem.price,
+          price: unitPrice,
           discount: product.discount || 0,
           total: itemTotal,
         });

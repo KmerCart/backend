@@ -7,6 +7,7 @@ import { Product, ProductApprovalStatus } from '../products/schemas/product.sche
 import { Category } from '../categories/schemas/category.schema';
 import { EmailService } from '../../common/email/email.service';
 import { CacheService } from '../../common/cache/cache.service';
+import { escapeRegex } from '../../common/utils/escape-regex';
 
 @Injectable()
 export class AdminService {
@@ -235,9 +236,9 @@ export class AdminService {
     if (role) filter.role = role;
     if (search) {
       filter.$or = [
-        { email: { $regex: search, $options: 'i' } },
-        { firstName: { $regex: search, $options: 'i' } },
-        { lastName: { $regex: search, $options: 'i' } },
+        { email: { $regex: escapeRegex(search), $options: 'i' } },
+        { firstName: { $regex: escapeRegex(search), $options: 'i' } },
+        { lastName: { $regex: escapeRegex(search), $options: 'i' } },
       ];
     }
 
@@ -383,9 +384,9 @@ export class AdminService {
     const filter: any = {};
     if (search) {
       filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { sku: { $regex: search, $options: 'i' } },
-        { brand: { $regex: search, $options: 'i' } },
+        { name: { $regex: escapeRegex(search), $options: 'i' } },
+        { sku: { $regex: escapeRegex(search), $options: 'i' } },
+        { brand: { $regex: escapeRegex(search), $options: 'i' } },
       ];
     }
     if (featured !== undefined) filter.isFeatured = featured;

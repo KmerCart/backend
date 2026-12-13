@@ -1,10 +1,11 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Product, ProductVariant } from './schemas/product.schema';
 import { Category } from '../categories/schemas/category.schema';
 import { CreateVariantDto, UpdateVariantDto } from './dto/variant.dto';
 import { CacheService } from '../../common/cache/cache.service';
+import { escapeRegex } from '../../common/utils/escape-regex';
 
 /** Maximum items per page to prevent heavy queries */
 const MAX_PAGE_LIMIT = 100;
@@ -25,6 +26,9 @@ export interface SearchFilters {
   sortOrder?: 'asc' | 'desc';
   featured?: boolean;
 }
+
+/** Only these fields may be used for sorting (user input picks one) */
+const SORTABLE_FIELDS = ['createdAt', 'price', 'rating', 'totalSales', 'name', 'reviewCount', 'updatedAt'];
 
 @Injectable()
 export class ProductsService {
@@ -61,9 +65,9 @@ export class ProductsService {
     // Search filter
     if (search) {
       filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
-        { tags: { $in: [new RegExp(search, 'i')] } },
+        { name: { $regex: escapeRegex(search), $options: 'i' } },
+        { description: { $regex: escapeRegex(search), $options: 'i' } },
+        { tags: { $in: [new RegExp(escapeRegex(search), 'i')] } },
       ];
     }
 
@@ -114,7 +118,7 @@ export class ProductsService {
 
     // Sort options
     const sort: any = {};
-    sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sort[SORTABLE_FIELDS.includes(sortBy) ? sortBy : 'createdAt'] = sortOrder === 'asc' ? 1 : -1;
 
     // Execute query
     const [products, total] = await Promise.all([
@@ -149,9 +153,9 @@ export class ProductsService {
     // Apply search filter
     if (query.search) {
       baseFilter.$or = [
-        { name: { $regex: query.search, $options: 'i' } },
-        { description: { $regex: query.search, $options: 'i' } },
-        { tags: { $in: [new RegExp(query.search, 'i')] } },
+        { name: { $regex: escapeRegex(query.search), $options: 'i' } },
+        { description: { $regex: escapeRegex(query.search), $options: 'i' } },
+        { tags: { $in: [new RegExp(escapeRegex(query.search), 'i')] } },
       ];
     }
 
@@ -323,7 +327,7 @@ export class ProductsService {
 
     const skip = (page - 1) * limit;
     const sort: any = {};
-    sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sort[SORTABLE_FIELDS.includes(sortBy) ? sortBy : 'createdAt'] = sortOrder === 'asc' ? 1 : -1;
 
     const [products, total] = await Promise.all([
       this.productModel
@@ -405,7 +409,7 @@ export class ProductsService {
       return { products: [], categories: [], tags: [] };
     }
 
-    const searchRegex = new RegExp(query, 'i');
+    const searchRegex = new RegExp(escapeRegex(query), 'i');
 
     // Get matching products
     const products = await this.productModel
@@ -514,6 +518,23 @@ export class ProductsService {
   }
 
   // ==================== VARIANT MANAGEMENT ====================
+
+  /**
+   * Only the product's own vendor or an admin may change its variants
+   */
+  async assertCanManageProduct(productId: string, user: { id: string; role: string }): Promise<void> {
+    if (!Types.ObjectId.isValid(productId)) {
+      throw new NotFoundException('Product not found');
+    }
+    const product = await this.productModel.findById(productId).select('vendorId').lean();
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+    if (user?.role === 'admin') return;
+    if (user?.role !== 'vendor' || product.vendorId?.toString() !== user.id) {
+      throw new ForbiddenException('You can only manage variants of your own products');
+    }
+  }
 
   /**
    * Add a variant to a product

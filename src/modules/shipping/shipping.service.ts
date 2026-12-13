@@ -15,6 +15,7 @@ import {
   CalculateShippingDto,
   ShippingEstimate,
 } from './dto/shipping.dto';
+import { escapeRegex } from '../../common/utils/escape-regex';
 
 @Injectable()
 export class ShippingService {
@@ -90,12 +91,12 @@ export class ShippingService {
 
     // Match by city (most specific)
     if (city) {
-      orConditions.push({ cities: { $regex: new RegExp(`^${city}$`, 'i') } });
+      orConditions.push({ cities: { $regex: new RegExp(`^${escapeRegex(city)}$`, 'i') } });
     }
 
     // Match by region
     if (region) {
-      orConditions.push({ regions: { $regex: new RegExp(`^${region}$`, 'i') } });
+      orConditions.push({ regions: { $regex: new RegExp(`^${escapeRegex(region)}$`, 'i') } });
     }
 
     // Match by country (least specific)

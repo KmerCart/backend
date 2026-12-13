@@ -8,6 +8,8 @@ import {
   UploadedFile,
   UploadedFiles,
   BadRequestException,
+  ForbiddenException,
+  Req,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiConsumes, ApiBearerAuth, ApiParam } from '@nestjs/swagger';
@@ -75,7 +77,10 @@ export class UploadController {
   @Delete(':id')
   @ApiOperation({ summary: 'Delete an uploaded image and all its variants' })
   @ApiParam({ name: 'id', description: 'Image ID (UUID)' })
-  async deleteImage(@Param('id') id: string) {
+  async deleteImage(@Param('id') id: string, @Req() req: any) {
+    if (!['vendor', 'admin'].includes(req.user?.role)) {
+      throw new ForbiddenException('Only vendors and admins can delete images');
+    }
     await this.uploadService.deleteImage(id);
 
     return {

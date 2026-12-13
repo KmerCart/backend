@@ -19,6 +19,7 @@ import { UpdateVendorProfileDto } from './dto/update-vendor-profile.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { EmailService } from '../../common/email/email.service';
 import { CacheService } from '../../common/cache/cache.service';
+import { escapeRegex } from '../../common/utils/escape-regex';
 
 @Injectable()
 export class VendorsService {
@@ -159,9 +160,9 @@ export class VendorsService {
     // Search filter
     if (search) {
       query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
-        { sku: { $regex: search, $options: 'i' } },
+        { name: { $regex: escapeRegex(search), $options: 'i' } },
+        { description: { $regex: escapeRegex(search), $options: 'i' } },
+        { sku: { $regex: escapeRegex(search), $options: 'i' } },
       ];
     }
 

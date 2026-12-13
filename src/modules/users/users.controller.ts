@@ -132,7 +132,18 @@ export class UsersController {
     if (req.user.role !== 'admin' && req.user.id !== id) {
       throw new ForbiddenException('Access denied');
     }
-    return this.usersService.update(id, updateData);
+    if (req.user.role !== 'admin') {
+      // The body is untyped, so the ValidationPipe whitelist doesn't apply here.
+      // Self-updates may only touch profile fields (never role, isActive, verification, vendor approval...).
+      const allowed = ['firstName', 'lastName', 'phone', 'avatar', 'address', 'emailOrderUpdates', 'emailMarketing'];
+      const profileData = Object.fromEntries(
+        Object.entries(updateData ?? {}).filter(([key]) => allowed.includes(key)),
+      );
+      return this.usersService.updateProfile(id, profileData as UpdateProfileDto);
+    }
+    // Credentials are never set through this endpoint, even by an admin
+    const { password, refreshToken, ...adminData } = updateData ?? {};
+    return this.usersService.update(id, adminData);
   }
 
   @Delete(':id')

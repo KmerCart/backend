@@ -17,6 +17,7 @@ import {
   ApiParam,
   ApiQuery,
 } from '@nestjs/swagger';
+import { AdminGuard } from '../../common/guards/admin.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ShippingService } from './shipping.service';
 import {
@@ -78,7 +79,7 @@ export class ShippingController {
   // ==================== ADMIN ENDPOINTS ====================
 
   @Post('admin/zones')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create a shipping zone (Admin)' })
   @ApiResponse({ status: 201, description: 'Zone created' })
@@ -87,7 +88,7 @@ export class ShippingController {
   }
 
   @Get('admin/zones')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get all shipping zones including inactive (Admin)' })
   @ApiResponse({ status: 200, description: 'Zones retrieved' })
@@ -96,7 +97,7 @@ export class ShippingController {
   }
 
   @Get('admin/zones/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get shipping zone by ID (Admin)' })
   @ApiParam({ name: 'id', description: 'Zone ID' })
@@ -106,7 +107,7 @@ export class ShippingController {
   }
 
   @Put('admin/zones/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update a shipping zone (Admin)' })
   @ApiParam({ name: 'id', description: 'Zone ID' })
@@ -116,7 +117,7 @@ export class ShippingController {
   }
 
   @Delete('admin/zones/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Delete a shipping zone (Admin)' })
   @ApiParam({ name: 'id', description: 'Zone ID' })
@@ -127,7 +128,7 @@ export class ShippingController {
   }
 
   @Post('admin/methods')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create a shipping method (Admin)' })
   @ApiResponse({ status: 201, description: 'Method created' })
@@ -136,7 +137,7 @@ export class ShippingController {
   }
 
   @Get('admin/methods')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get all shipping methods including inactive (Admin)' })
   @ApiQuery({ name: 'zoneId', required: false, description: 'Filter by zone' })
@@ -146,7 +147,7 @@ export class ShippingController {
   }
 
   @Get('admin/methods/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get shipping method by ID (Admin)' })
   @ApiParam({ name: 'id', description: 'Method ID' })
@@ -156,7 +157,7 @@ export class ShippingController {
   }
 
   @Put('admin/methods/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update a shipping method (Admin)' })
   @ApiParam({ name: 'id', description: 'Method ID' })
@@ -166,7 +167,7 @@ export class ShippingController {
   }
 
   @Delete('admin/methods/:id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Delete a shipping method (Admin)' })
   @ApiParam({ name: 'id', description: 'Method ID' })
@@ -177,7 +178,7 @@ export class ShippingController {
   }
 
   @Post('admin/seed')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Seed default shipping zones and methods for Cameroon (Admin)' })
   @ApiResponse({ status: 200, description: 'Default shipping data seeded' })
