@@ -15,6 +15,7 @@ import { CreateReviewDto } from './dto/create-review.dto';
 import { UpdateReviewDto } from './dto/update-review.dto';
 import { VendorResponseDto } from './dto/vendor-response.dto';
 import { EmailService } from '../../common/email/email.service';
+import { CacheService } from '../../common/cache/cache.service';
 
 @Injectable()
 export class ReviewsService {
@@ -24,6 +25,7 @@ export class ReviewsService {
     @InjectModel(Order.name) private orderModel: Model<Order>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     private emailService: EmailService,
+    private cacheService: CacheService,
   ) {}
 
   /**
@@ -38,6 +40,10 @@ export class ReviewsService {
       throw new NotFoundException('Product not found');
     }
 
+    if (product.vendorId?.toString() === userId) {
+      throw new ForbiddenException('You cannot review your own product');
+    }
+
     // Check if user already reviewed this product
     const existingReview = await this.reviewModel.findOne({
       productId: new Types.ObjectId(productId),
@@ -48,35 +54,23 @@ export class ReviewsService {
       throw new ConflictException('You have already reviewed this product');
     }
 
-    // Check if it's a verified purchase
-    let isVerifiedPurchase = false;
-    if (orderId) {
-      const order = await this.orderModel.findOne({
-        _id: new Types.ObjectId(orderId),
-        customerId: new Types.ObjectId(userId),
-        'items.productId': new Types.ObjectId(productId),
-        status: 'delivered',
-      });
-
-      if (order) {
-        isVerifiedPurchase = true;
-      }
-    } else {
-      // Check if user has any delivered order with this product
-      const hasOrder = await this.orderModel.exists({
-        customerId: new Types.ObjectId(userId),
-        'items.productId': new Types.ObjectId(productId),
-        status: 'delivered',
-      });
-      isVerifiedPurchase = !!hasOrder;
+    // Only buyers who received the product can review it
+    const purchase = await this.findDeliveredPurchase(userId, productId, orderId);
+    if (!purchase) {
+      throw new ForbiddenException(
+        orderId
+          ? 'That order is not yours, does not include this product, or has not been delivered yet'
+          : 'You can review this product once an order containing it has been delivered',
+      );
     }
+    const isVerifiedPurchase = true;
 
     // Create the review
     const review = await this.reviewModel.create({
       ...reviewData,
       productId: new Types.ObjectId(productId),
       userId: new Types.ObjectId(userId),
-      orderId: orderId ? new Types.ObjectId(orderId) : undefined,
+      orderId: purchase._id,
       isVerifiedPurchase,
       isApproved: true, // Auto-approve for now
     });
@@ -105,6 +99,44 @@ export class ReviewsService {
   }
 
   /**
+   * Delivered order of this user that contains the product (optionally a specific order)
+   */
+  private async findDeliveredPurchase(userId: string, productId: string, orderId?: string) {
+    const filter: any = {
+      customerId: new Types.ObjectId(userId),
+      'items.productId': new Types.ObjectId(productId),
+      status: 'delivered',
+    };
+    if (orderId) filter._id = new Types.ObjectId(orderId);
+    return this.orderModel.findOne(filter, { _id: 1 }).sort({ createdAt: -1 }).lean().exec();
+  }
+
+  /**
+   * Whether the current user may review a product, and their existing review if any
+   */
+  async getReviewEligibility(userId: string, productId: string) {
+    if (!Types.ObjectId.isValid(productId)) {
+      throw new BadRequestException('Invalid product ID');
+    }
+    const existing = await this.reviewModel
+      .findOne({ productId: new Types.ObjectId(productId), userId: new Types.ObjectId(userId) })
+      .lean()
+      .exec();
+    if (existing) {
+      return { canReview: false, reason: 'already_reviewed', review: existing };
+    }
+    const product = await this.productModel.findById(productId, { vendorId: 1 }).lean().exec();
+    if (!product) throw new NotFoundException('Product not found');
+    if ((product as any).vendorId?.toString() === userId) {
+      return { canReview: false, reason: 'own_product' };
+    }
+    const purchase = await this.findDeliveredPurchase(userId, productId);
+    return purchase
+      ? { canReview: true, orderId: purchase._id }
+      : { canReview: false, reason: 'not_delivered' };
+  }
+
+  /**
    * Get reviews for a product
    */
   async getProductReviews(
@@ -129,6 +161,8 @@ export class ReviewsService {
       rating_low: { rating: 1, createdAt: -1 },
     };
 
+    page = Math.max(1, Number(page) || 1);
+    limit = Math.min(50, Math.max(1, Number(limit) || 10));
     const skip = (page - 1) * limit;
 
     const [reviews, total, stats] = await Promise.all([
@@ -326,14 +360,19 @@ export class ReviewsService {
       throw new BadRequestException('You cannot mark your own review as helpful');
     }
 
+    const uid = new Types.ObjectId(userId);
     const updatedReview = await this.reviewModel
-      .findByIdAndUpdate(
-        reviewId,
-        { $inc: { helpfulCount: 1 } },
+      .findOneAndUpdate(
+        { _id: review._id, helpfulBy: { $ne: uid } },
+        { $addToSet: { helpfulBy: uid }, $inc: { helpfulCount: 1 } },
         { new: true },
       )
       .populate('userId', 'firstName lastName avatar')
       .exec();
+
+    if (!updatedReview) {
+      throw new BadRequestException('You have already marked this review as helpful');
+    }
 
     return updatedReview;
   }
@@ -352,15 +391,21 @@ export class ReviewsService {
       throw new BadRequestException('You cannot report your own review');
     }
 
-    await this.reviewModel.findByIdAndUpdate(reviewId, {
-      $inc: { reportCount: 1 },
-    });
+    const uid = new Types.ObjectId(userId);
+    const reported = await this.reviewModel.findOneAndUpdate(
+      { _id: review._id, reportedBy: { $ne: uid } },
+      { $addToSet: { reportedBy: uid }, $inc: { reportCount: 1 } },
+      { new: true },
+    );
 
-    // Auto-hide if too many reports
-    if (review.reportCount + 1 >= 5) {
-      await this.reviewModel.findByIdAndUpdate(reviewId, {
-        isApproved: false,
-      });
+    if (!reported) {
+      return { message: 'You have already reported this review' };
+    }
+
+    // Auto-hide if too many distinct users report it
+    if (reported.reportCount >= 5 && reported.isApproved) {
+      await this.reviewModel.findByIdAndUpdate(reviewId, { isApproved: false });
+      await this.updateProductRating(review.productId.toString());
     }
 
     return { message: 'Review reported successfully' };
@@ -474,5 +519,9 @@ export class ReviewsService {
       rating,
       reviewCount,
     });
+
+    // Product pages and listings are cached; drop them so the new rating shows
+    await this.cacheService.invalidateProduct(productId);
+    await this.cacheService.invalidateProductListings();
   }
 }

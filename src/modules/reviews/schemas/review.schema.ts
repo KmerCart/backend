@@ -58,6 +58,13 @@ export class Review {
   @Prop({ default: 0, min: 0 })
   reportCount: number;
 
+  // Who marked it helpful / reported it, so each user counts once. Never sent to clients.
+  @Prop({ type: [{ type: Types.ObjectId, ref: 'User' }], default: [], select: false })
+  helpfulBy: Types.ObjectId[];
+
+  @Prop({ type: [{ type: Types.ObjectId, ref: 'User' }], default: [], select: false })
+  reportedBy: Types.ObjectId[];
+
   @ApiProperty()
   @Prop({ default: true })
   isApproved: boolean;
@@ -78,6 +85,7 @@ export const ReviewSchema = SchemaFactory.createForClass(Review);
 
 // Indexes
 ReviewSchema.index({ productId: 1 });
+ReviewSchema.index({ productId: 1, userId: 1 });
 ReviewSchema.index({ userId: 1 });
 ReviewSchema.index({ rating: 1 });
 ReviewSchema.index({ createdAt: -1 });

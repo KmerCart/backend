@@ -13,6 +13,7 @@ import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { EmailService } from '../../common/email/email.service';
 import { SettingsService } from '../settings/settings.service';
+import { CouponsService, CouponEvaluation } from '../coupons/coupons.service';
 
 @Injectable()
 export class OrdersService {
@@ -23,6 +24,7 @@ export class OrdersService {
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     private emailService: EmailService,
     private settingsService: SettingsService,
+    private couponsService: CouponsService,
   ) {}
 
   /**
@@ -92,7 +94,10 @@ export class OrdersService {
     // Prepare order items and track reserved stock for rollback
     const orderItems = [];
     const reservedItems: { productId: Types.ObjectId; quantity: number }[] = [];
+    const couponLines: { productId: string; categoryId?: string; total: number }[] = [];
     let subtotal = 0;
+    let appliedCoupon: CouponEvaluation | null = null;
+    let couponReserved = false;
 
     try {
       // Reserve stock atomically for each item
@@ -128,6 +133,11 @@ export class OrdersService {
         const unitPrice = reservedProduct.price;
         const itemTotal = cartItem.quantity * unitPrice;
         subtotal += itemTotal;
+        couponLines.push({
+          productId: product._id.toString(),
+          categoryId: reservedProduct.categoryId?.toString(),
+          total: itemTotal,
+        });
 
         orderItems.push({
           productId: product._id,
@@ -141,15 +151,27 @@ export class OrdersService {
         });
       }
 
-      // Calculate totals
+      // Discount comes only from a server-validated coupon, never from the client
+      let discount = 0;
+      if (createOrderDto.couponCode?.trim()) {
+        appliedCoupon = await this.couponsService.evaluate(
+          createOrderDto.couponCode,
+          userId,
+          couponLines,
+        );
+        couponReserved = await this.couponsService.reserveUsage(appliedCoupon.couponId);
+        if (!couponReserved) {
+          throw new BadRequestException('Coupon usage limit reached');
+        }
+        discount = appliedCoupon.discount;
+      }
+
+      // Calculate totals (tax on the discounted amount)
       const taxRate = 0.08;
-      const tax = subtotal * taxRate;
+      const tax = (subtotal - discount) * taxRate;
       // Shipping is free on all orders; never trust a client-supplied shipping cost.
       const shippingCost = 0;
-      // Never trust a client-supplied discount. Coupons aren't applied at checkout yet;
-      // when they are, compute the discount here from a server-validated coupon code.
-      const discount = 0;
-      const total = subtotal + tax + shippingCost - discount;
+      const total = subtotal - discount + tax + shippingCost;
 
       // Generate order number
       const orderNumber = await this.generateOrderNumber();
@@ -165,6 +187,7 @@ export class OrdersService {
         taxRate,
         shippingCost,
         discount,
+        couponCode: appliedCoupon?.code,
         total,
         currency,
         status: OrderStatus.PENDING,
@@ -262,6 +285,9 @@ export class OrdersService {
       // Rollback: Release all reserved stock
       for (const reserved of reservedItems) {
         await this.releaseStock(reserved.productId, reserved.quantity);
+      }
+      if (couponReserved && appliedCoupon) {
+        await this.couponsService.releaseUsage(appliedCoupon.code);
       }
       throw error;
     }
@@ -419,6 +445,7 @@ export class OrdersService {
       }
     }
 
+    const previousStatus = order.status;
     order.status = status;
     if (trackingNumber !== undefined && trackingNumber !== '') {
       order.trackingNumber = trackingNumber;
@@ -434,6 +461,14 @@ export class OrdersService {
     }
 
     await order.save();
+
+    if (
+      status === OrderStatus.CANCELLED &&
+      previousStatus !== OrderStatus.CANCELLED &&
+      order.couponCode
+    ) {
+      await this.couponsService.releaseUsage(order.couponCode);
+    }
 
     // ── Email: notify customer of status change (respect email preferences) ──
     const customer = await this.userModel
@@ -493,6 +528,11 @@ export class OrdersService {
     } as any);
 
     await order.save();
+
+    // Give the coupon use back
+    if (order.couponCode) {
+      await this.couponsService.releaseUsage(order.couponCode);
+    }
 
     // ── Email: notify customer of cancellation ──
     const customer = await this.userModel.findById(userId).lean();

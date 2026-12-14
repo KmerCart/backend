@@ -72,6 +72,14 @@ export class ReviewsController {
     return this.reviewsService.getProductReviewStats(productId);
   }
 
+  @Get('product/:productId/eligibility')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Can the current user review this product?' })
+  async getEligibility(@Request() req, @Param('productId') productId: string) {
+    return this.reviewsService.getReviewEligibility(req.user.id, productId);
+  }
+
   @Get('my-reviews')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

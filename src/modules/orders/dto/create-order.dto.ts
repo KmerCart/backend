@@ -4,6 +4,7 @@ import {
   IsNumber,
   IsOptional,
   ValidateNested,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -67,4 +68,10 @@ export class CreateOrderDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  @ApiProperty({ required: false, description: 'Coupon code; the discount is computed by the server' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(50)
+  couponCode?: string;
 }

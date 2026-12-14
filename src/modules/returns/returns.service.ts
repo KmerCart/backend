@@ -47,20 +47,61 @@ export class ReturnsService {
       throw new BadRequestException('Return window has expired (30 days)');
     }
 
-    // Get first vendor from items
-    const vendorId = order.items[0]?.vendorId;
+    if (!dto.items?.length) {
+      throw new BadRequestException('Select at least one item to return');
+    }
 
-    // Price and quantity come from the order itself, never from the client
-    const items = dto.items.map((item) => {
-      const ordered = order.items.find((i: any) => i.productId?.toString() === item.productId);
+    // Merge repeated lines for the same product
+    const requested = new Map<string, number>();
+    for (const item of dto.items) {
+      requested.set(item.productId, (requested.get(item.productId) || 0) + item.quantity);
+    }
+
+    // Quantities already in open or completed returns for this order
+    const previous = await this.returnModel
+      .find({ orderId: order._id, status: { $ne: ReturnStatus.REJECTED } }, { items: 1 })
+      .lean()
+      .exec();
+    const alreadyReturned = new Map<string, number>();
+    for (const ret of previous) {
+      for (const it of ret.items as any[]) {
+        const key = it.productId.toString();
+        alreadyReturned.set(key, (alreadyReturned.get(key) || 0) + it.quantity);
+      }
+    }
+
+    // Price, name and seller come from the order itself, never from the client
+    const items = [...requested.entries()].map(([productId, quantity]) => {
+      const ordered: any = order.items.find((i: any) => i.productId?.toString() === productId);
       if (!ordered) {
-        throw new BadRequestException(`Product ${item.productId} is not part of this order`);
+        throw new BadRequestException(`Product ${productId} is not part of this order`);
       }
-      if (item.quantity < 1 || item.quantity > ordered.quantity) {
-        throw new BadRequestException(`Invalid return quantity for ${ordered.name}`);
+      const remaining = ordered.quantity - (alreadyReturned.get(productId) || 0);
+      if (quantity < 1 || quantity > remaining) {
+        throw new BadRequestException(
+          remaining > 0
+            ? `You can return at most ${remaining} of ${ordered.name}`
+            : `${ordered.name} has already been returned`,
+        );
       }
-      return { ...item, productName: ordered.name, price: ordered.price };
+      return {
+        productId,
+        productName: ordered.name,
+        price: ordered.price,
+        quantity,
+        image: ordered.image,
+        vendorId: ordered.vendorId?.toString(),
+      };
     });
+
+    // One return per seller, so each seller handles their own items
+    const vendorIds = [...new Set(items.map((i) => i.vendorId))];
+    if (vendorIds.length > 1) {
+      throw new BadRequestException(
+        'These items come from different sellers. Please request a separate return for each seller.',
+      );
+    }
+    const vendorId = vendorIds[0] ? new Types.ObjectId(vendorIds[0]) : undefined;
 
     const refundAmount = items.reduce(
       (sum, item) => sum + item.price * item.quantity,
@@ -73,7 +114,7 @@ export class ReturnsService {
       orderNumber: order.orderNumber,
       customerId: new Types.ObjectId(customerId),
       vendorId: vendorId,
-      items: items.map((item) => ({
+      items: items.map(({ vendorId: _v, ...item }) => ({
         ...item,
         productId: new Types.ObjectId(item.productId),
       })),

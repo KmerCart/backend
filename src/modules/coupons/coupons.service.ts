@@ -9,11 +9,30 @@ import { Model, Types } from 'mongoose';
 import { Coupon, CouponDocument, CouponType } from './schemas/coupon.schema';
 import { CreateCouponDto, UpdateCouponDto, ApplyCouponDto } from './dto/coupon.dto';
 import { SettingsService } from '../settings/settings.service';
+import { Cart } from '../cart/schemas/cart.schema';
+import { Order, OrderStatus } from '../orders/schemas/order.schema';
+
+/** One priced line of a cart or order, as computed by the server */
+export interface CouponLine {
+  productId: string;
+  categoryId?: string;
+  total: number;
+}
+
+export interface CouponEvaluation {
+  couponId: Types.ObjectId;
+  code: string;
+  discount: number;
+  freeShipping: boolean;
+  coupon: { code: string; type: CouponType; value: number; description: string };
+}
 
 @Injectable()
 export class CouponsService {
   constructor(
     @InjectModel(Coupon.name) private couponModel: Model<CouponDocument>,
+    @InjectModel(Cart.name) private cartModel: Model<Cart>,
+    @InjectModel(Order.name) private orderModel: Model<Order>,
     private settingsService: SettingsService,
   ) {}
 
@@ -73,12 +92,47 @@ export class CouponsService {
     return { message: 'Coupon deleted successfully' };
   }
 
+  /**
+   * Checkout preview: prices the coupon against the user's current cart.
+   * Client-sent totals are ignored.
+   */
   async validate(dto: ApplyCouponDto, userId: string) {
-    const coupon = await this.couponModel.findOne({
-      code: dto.code.toUpperCase(),
-      isActive: true,
-    });
+    const cart = await this.cartModel
+      .findOne({ userId: new Types.ObjectId(userId) })
+      .populate('items.productId', 'price categoryId isActive')
+      .lean()
+      .exec();
 
+    const lines: CouponLine[] = (cart?.items || [])
+      .filter((i: any) => i.productId && i.productId.isActive)
+      .map((i: any) => ({
+        productId: i.productId._id.toString(),
+        categoryId: i.productId.categoryId?.toString(),
+        total: i.productId.price * i.quantity,
+      }));
+
+    if (lines.length === 0) {
+      throw new BadRequestException('Your cart is empty');
+    }
+
+    const result = await this.evaluate(dto.code, userId, lines);
+    return {
+      valid: true,
+      coupon: result.coupon,
+      discount: result.discount,
+      freeShipping: result.freeShipping,
+    };
+  }
+
+  /**
+   * Validates a coupon for this user and these server-priced lines, and computes the discount.
+   * Throws a 400/404 with a customer-facing message when the coupon can't be used.
+   */
+  async evaluate(code: string, userId: string, lines: CouponLine[]): Promise<CouponEvaluation> {
+    const normalized = (code || '').trim().toUpperCase();
+    if (!normalized) throw new BadRequestException('Enter a coupon code');
+
+    const coupon = await this.couponModel.findOne({ code: normalized, isActive: true });
     if (!coupon) {
       throw new NotFoundException('Invalid coupon code');
     }
@@ -92,50 +146,97 @@ export class CouponsService {
       throw new BadRequestException('Coupon usage limit reached');
     }
 
-    if (coupon.minimumOrderAmount && dto.orderTotal < coupon.minimumOrderAmount) {
+    if (coupon.usageLimitPerUser) {
+      const usedByUser = await this.orderModel.countDocuments({
+        customerId: new Types.ObjectId(userId),
+        couponCode: coupon.code,
+        status: { $ne: OrderStatus.CANCELLED },
+      });
+      if (usedByUser >= coupon.usageLimitPerUser) {
+        throw new BadRequestException('You have already used this coupon');
+      }
+    }
+
+    const subtotal = lines.reduce((sum, l) => sum + l.total, 0);
+    if (coupon.minimumOrderAmount && subtotal < coupon.minimumOrderAmount) {
       throw new BadRequestException(
         `Minimum order amount of ${await this.settingsService.formatAmount(coupon.minimumOrderAmount)} required`,
       );
     }
 
-    // Check category applicability
-    if (coupon.applicableCategories?.length > 0 && dto.categoryIds?.length) {
-      const hasMatch = dto.categoryIds.some((c) =>
-        coupon.applicableCategories.includes(c),
-      );
-      if (!hasMatch) {
-        throw new BadRequestException('Coupon not applicable to items in cart');
-      }
+    // A restricted coupon only discounts the matching items
+    const products = (coupon.applicableProducts || []).map((id) => id.toString());
+    const categories = (coupon.applicableCategories || []).map((id) => id.toString());
+    const restricted = products.length > 0 || categories.length > 0;
+    const eligible = restricted
+      ? lines.filter(
+          (l) =>
+            products.includes(l.productId) ||
+            (l.categoryId !== undefined && categories.includes(l.categoryId)),
+        )
+      : lines;
+    const eligibleTotal = eligible.reduce((sum, l) => sum + l.total, 0);
+
+    if (restricted && eligibleTotal === 0) {
+      throw new BadRequestException('Coupon not applicable to items in cart');
     }
 
-    // Calculate discount
     let discount = 0;
     switch (coupon.type) {
       case CouponType.PERCENTAGE:
-        discount = (dto.orderTotal * coupon.value) / 100;
+        discount = (eligibleTotal * coupon.value) / 100;
         if (coupon.maximumDiscount && discount > coupon.maximumDiscount) {
           discount = coupon.maximumDiscount;
         }
         break;
       case CouponType.FIXED:
-        discount = Math.min(coupon.value, dto.orderTotal);
+        discount = Math.min(coupon.value, eligibleTotal);
         break;
       case CouponType.FREE_SHIPPING:
-        discount = 0; // handled at checkout
+        discount = 0; // shipping is already free
         break;
     }
 
+    discount = Math.min(Math.round(discount * 100) / 100, subtotal);
+
     return {
-      valid: true,
+      couponId: coupon._id as Types.ObjectId,
+      code: coupon.code,
+      discount,
+      freeShipping: coupon.type === CouponType.FREE_SHIPPING,
       coupon: {
         code: coupon.code,
         type: coupon.type,
         value: coupon.value,
         description: coupon.description,
       },
-      discount: Math.round(discount * 100) / 100,
-      freeShipping: coupon.type === CouponType.FREE_SHIPPING,
     };
+  }
+
+  /**
+   * Atomically counts one use, refusing if the global limit was reached meanwhile.
+   */
+  async reserveUsage(couponId: Types.ObjectId): Promise<boolean> {
+    const res = await this.couponModel.updateOne(
+      {
+        _id: couponId,
+        $or: [
+          { usageLimit: null },
+          { usageLimit: 0 },
+          { $expr: { $lt: ['$usedCount', '$usageLimit'] } },
+        ],
+      },
+      { $inc: { usedCount: 1 } },
+    );
+    return res.modifiedCount === 1;
+  }
+
+  /** Gives back a use (order failed or was cancelled). */
+  async releaseUsage(code: string): Promise<void> {
+    await this.couponModel.updateOne(
+      { code: code.toUpperCase(), usedCount: { $gt: 0 } },
+      { $inc: { usedCount: -1 } },
+    );
   }
 
   async incrementUsage(code: string): Promise<void> {

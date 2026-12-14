@@ -90,10 +90,11 @@ export class ApplyCouponDto {
   @IsString()
   code: string;
 
-  @ApiProperty({ example: 5000 })
+  @ApiProperty({ required: false, deprecated: true, description: 'Ignored: the total comes from your cart' })
+  @IsOptional()
   @IsNumber()
   @Min(0)
-  orderTotal: number;
+  orderTotal?: number;
 
   @ApiProperty({ required: false })
   @IsOptional()

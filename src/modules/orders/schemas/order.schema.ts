@@ -163,6 +163,10 @@ export class Order {
   @Prop({ default: 0, min: 0 })
   discount: number;
 
+  @ApiProperty({ required: false })
+  @Prop({ uppercase: true, trim: true })
+  couponCode?: string;
+
   @ApiProperty()
   @Prop({ required: true, min: 0 })
   total: number;
@@ -223,6 +227,7 @@ export const OrderSchema = SchemaFactory.createForClass(Order);
 
 // Indexes (orderNumber has unique: true in @Prop, so no duplicate index)
 OrderSchema.index({ customerId: 1 });
+OrderSchema.index({ customerId: 1, couponCode: 1 });
 OrderSchema.index({ 'items.vendorId': 1 });
 OrderSchema.index({ status: 1 });
 OrderSchema.index({ createdAt: -1 });
