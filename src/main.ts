@@ -14,6 +14,7 @@ import { SanitizeInterceptor } from './common/interceptors/sanitize.interceptor'
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
+    rawBody: true, // logistics callbacks are verified over the exact bytes received
   });
 
   const configService = app.get(ConfigService);

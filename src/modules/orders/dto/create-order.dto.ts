@@ -5,6 +5,7 @@ import {
   IsOptional,
   ValidateNested,
   MaxLength,
+  Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -54,7 +55,7 @@ export class CreateOrderDto {
   @IsOptional()
   billingAddress?: ShippingAddressDto;
 
-  @ApiProperty({ required: false, deprecated: true, description: 'Ignored: shipping is free on all orders' })
+  @ApiProperty({ required: false, deprecated: true, description: 'Ignored: shipping is computed by the server' })
   @IsNumber()
   @IsOptional()
   shippingCost?: number;
@@ -74,4 +75,16 @@ export class CreateOrderDto {
   @IsOptional()
   @MaxLength(50)
   couponCode?: string;
+
+  @ApiProperty({ required: false, description: 'KmerCart Logistics pickup point id (pickup-point delivery)' })
+  @IsString()
+  @IsOptional()
+  @Matches(/^[\w-]{1,100}$/)
+  pickupPointId?: string;
+
+  @ApiProperty({ required: false, description: 'City of the pickup point' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(50)
+  pickupCity?: string;
 }

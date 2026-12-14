@@ -203,6 +203,14 @@ export class Order {
   @Prop()
   trackingNumber: string;
 
+  @ApiProperty({ enum: ['address', 'pickup'] })
+  @Prop({ type: String, enum: ['address', 'pickup'], default: 'address' })
+  deliveryMethod: 'address' | 'pickup';
+
+  @ApiProperty({ required: false, description: 'Pickup point for pickup-point orders' })
+  @Prop({ type: Object })
+  pickupPoint?: { id: string; name: string; landmark?: string; city: string };
+
   @ApiProperty()
   @Prop()
   notes: string;

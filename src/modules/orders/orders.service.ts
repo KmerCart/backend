@@ -14,6 +14,7 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { EmailService } from '../../common/email/email.service';
 import { SettingsService } from '../settings/settings.service';
 import { CouponsService, CouponEvaluation } from '../coupons/coupons.service';
+import { LogisticsService, CartQuote } from '../logistics/logistics.service';
 
 @Injectable()
 export class OrdersService {
@@ -25,6 +26,7 @@ export class OrdersService {
     private emailService: EmailService,
     private settingsService: SettingsService,
     private couponsService: CouponsService,
+    private logisticsService: LogisticsService,
   ) {}
 
   /**
@@ -80,7 +82,7 @@ export class OrdersService {
   /**
    * Create order from cart with atomic stock reservation
    */
-  async createOrder(userId: string, createOrderDto: CreateOrderDto) {
+  async createOrder(userId: string, createOrderDto: CreateOrderDto, user?: { id: string; email?: string; role: string }) {
     // Get user's cart
     const cart = await this.cartModel
       .findOne({ userId: new Types.ObjectId(userId) })
@@ -98,6 +100,16 @@ export class OrdersService {
     let subtotal = 0;
     let appliedCoupon: CouponEvaluation | null = null;
     let couponReserved = false;
+
+    // Pickup-point delivery: price each seller's parcel before touching stock
+    let pickupQuote: CartQuote | null = null;
+    if (createOrderDto.pickupPointId) {
+      pickupQuote = await this.logisticsService.quoteCart(
+        user ?? { id: userId, role: 'customer' },
+        createOrderDto.pickupCity || 'Douala',
+        createOrderDto.pickupPointId,
+      );
+    }
 
     try {
       // Reserve stock atomically for each item
@@ -169,8 +181,9 @@ export class OrdersService {
       // Calculate totals (tax on the discounted amount)
       const taxRate = 0.08;
       const tax = (subtotal - discount) * taxRate;
-      // Shipping is free on all orders; never trust a client-supplied shipping cost.
-      const shippingCost = 0;
+      // Home delivery is free; pickup-point delivery costs the server-side logistics quote.
+      // Never trust a client-supplied shipping cost.
+      const shippingCost = pickupQuote ? pickupQuote.totalFee : 0;
       const total = subtotal - discount + tax + shippingCost;
 
       // Generate order number
@@ -197,6 +210,8 @@ export class OrdersService {
         billingAddress:
           createOrderDto.billingAddress || createOrderDto.shippingAddress,
         notes: createOrderDto.notes,
+        deliveryMethod: pickupQuote ? 'pickup' : 'address',
+        pickupPoint: pickupQuote?.pickupPoint,
         statusHistory: [
           {
             status: OrderStatus.PENDING,
@@ -205,6 +220,11 @@ export class OrdersService {
           },
         ],
       });
+
+      if (pickupQuote) {
+        await this.logisticsService.attachShipments(order, pickupQuote);
+        await this.logisticsService.forgetQuote(userId);
+      }
 
       // Update total sales for all products
       for (const item of orderItems) {

@@ -19,6 +19,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { CouponsModule } from './modules/coupons/coupons.module';
 import { ReturnsModule } from './modules/returns/returns.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { LogisticsModule } from './modules/logistics/logistics.module';
 import { LoggerModule } from './common/logger/logger.module';
 import { EmailModule } from './common/email/email.module';
 import { CacheModule } from './common/cache/cache.module';
@@ -61,6 +62,7 @@ import { HealthController } from './health.controller';
     EmailModule,
     CacheModule,
     SettingsModule,
+    LogisticsModule,
 
     // Feature modules
     AuthModule,

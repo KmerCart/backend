@@ -32,7 +32,7 @@ export class OrdersController {
   @ApiOperation({ summary: 'Create order from cart' })
   @ApiResponse({ status: 201, description: 'Order created successfully' })
   async createOrder(@Request() req, @Body() createOrderDto: CreateOrderDto) {
-    return this.ordersService.createOrder(req.user.id, createOrderDto);
+    return this.ordersService.createOrder(req.user.id, createOrderDto, req.user);
   }
 
   @Get()
