@@ -8,6 +8,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Cart, CartItem } from './schemas/cart.schema';
 import { Product } from '../products/schemas/product.schema';
+import { PUBLIC_VENDOR_FIELDS } from '../../common/utils/public-vendor-fields';
 
 @Injectable()
 export class CartService {
@@ -22,7 +23,11 @@ export class CartService {
   async getCart(userId: string) {
     const cart = await this.cartModel
       .findOne({ userId: new Types.ObjectId(userId) })
-      .populate('items.productId', 'name price mainImage images stock isActive')
+      .populate({
+        path: 'items.productId',
+        select: 'name price mainImage images stock isActive vendorId',
+        populate: { path: 'vendorId', select: PUBLIC_VENDOR_FIELDS },
+      })
       .lean()
       .exec();
 

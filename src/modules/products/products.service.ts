@@ -6,6 +6,7 @@ import { Category } from '../categories/schemas/category.schema';
 import { CreateVariantDto, UpdateVariantDto } from './dto/variant.dto';
 import { CacheService } from '../../common/cache/cache.service';
 import { escapeRegex } from '../../common/utils/escape-regex';
+import { PUBLIC_VENDOR_FIELDS } from '../../common/utils/public-vendor-fields';
 
 /** Maximum items per page to prevent heavy queries */
 const MAX_PAGE_LIMIT = 100;
@@ -124,7 +125,7 @@ export class ProductsService {
     const [products, total] = await Promise.all([
       this.productModel
         .find(filter)
-        .populate('vendorId', 'firstName lastName vendorProfile')
+        .populate('vendorId', PUBLIC_VENDOR_FIELDS)
         .sort(sort)
         .skip(skip)
         .limit(limit)
@@ -255,7 +256,7 @@ export class ProductsService {
       async () => {
         const p = await this.productModel
           .findOne({ _id: id, isActive: true })
-          .populate('vendorId', 'businessName rating businessDescription')
+          .populate('vendorId', PUBLIC_VENDOR_FIELDS)
           .lean()
           .exec();
         if (!p) throw new NotFoundException('Product not found');
@@ -275,7 +276,7 @@ export class ProductsService {
       async () => {
         const p = await this.productModel
           .findOne({ slug, isActive: true })
-          .populate('vendorId', 'businessName rating businessDescription')
+          .populate('vendorId', PUBLIC_VENDOR_FIELDS)
           .lean()
           .exec();
         if (!p) throw new NotFoundException('Product not found');
@@ -295,7 +296,7 @@ export class ProductsService {
       async () => {
         return this.productModel
           .find({ isActive: true, isFeatured: true })
-          .populate('vendorId', 'businessName rating')
+          .populate('vendorId', PUBLIC_VENDOR_FIELDS)
           .sort({ createdAt: -1 })
           .limit(limit)
           .lean()
@@ -332,7 +333,7 @@ export class ProductsService {
     const [products, total] = await Promise.all([
       this.productModel
         .find(filter)
-        .populate('vendorId', 'businessName rating')
+        .populate('vendorId', PUBLIC_VENDOR_FIELDS)
         .sort(sort)
         .skip(skip)
         .limit(limit)
@@ -371,7 +372,7 @@ export class ProductsService {
         _id: { $ne: productId },
         isActive: true,
       })
-      .populate('vendorId', 'businessName rating')
+      .populate('vendorId', PUBLIC_VENDOR_FIELDS)
       .sort({ totalSales: -1, rating: -1 })
       .limit(limit)
       .lean()
@@ -458,7 +459,7 @@ export class ProductsService {
   async getTrendingProducts(limit: number = 10) {
     const products = await this.productModel
       .find({ isActive: true, stock: { $gt: 0 } })
-      .populate('vendorId', 'firstName lastName vendorProfile')
+      .populate('vendorId', PUBLIC_VENDOR_FIELDS)
       .sort({ totalSales: -1, rating: -1 })
       .limit(limit)
       .lean()
@@ -473,7 +474,7 @@ export class ProductsService {
   async getNewArrivals(limit: number = 10) {
     const products = await this.productModel
       .find({ isActive: true, stock: { $gt: 0 } })
-      .populate('vendorId', 'firstName lastName vendorProfile')
+      .populate('vendorId', PUBLIC_VENDOR_FIELDS)
       .sort({ createdAt: -1 })
       .limit(limit)
       .lean()
@@ -497,7 +498,7 @@ export class ProductsService {
     const [products, total] = await Promise.all([
       this.productModel
         .find(filter)
-        .populate('vendorId', 'firstName lastName vendorProfile')
+        .populate('vendorId', PUBLIC_VENDOR_FIELDS)
         .sort({ discount: -1 })
         .skip(skip)
         .limit(limit)
