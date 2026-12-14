@@ -54,10 +54,10 @@ const vendorUsers = [
       businessDescription: 'Trendy clothing and accessories',
       businessAddress: {
         street: '45 Avenue de la Mode',
-        city: 'Kigali',
-        state: 'Kigali',
+        city: 'Douala',
+        state: 'Littoral',
         zipCode: '00000',
-        country: 'Rwanda',
+        country: 'Cameroon',
       },
       taxId: 'TAX-V2-789',
       bankAccount: {
