@@ -8,6 +8,7 @@ import { Model, Types } from 'mongoose';
 import { Wishlist, WishlistDocument } from './schemas/wishlist.schema';
 import { Product } from '../products/schemas/product.schema';
 import { AddToWishlistDto, UpdateWishlistItemDto } from './dto/wishlist.dto';
+import { PUBLIC_VENDOR_FIELDS } from '../../common/utils/public-vendor-fields';
 
 @Injectable()
 export class WishlistService {
@@ -24,7 +25,8 @@ export class WishlistService {
       .findOne({ userId: new Types.ObjectId(userId) })
       .populate({
         path: 'items.productId',
-        select: 'name slug price originalPrice discount mainImage stock isActive hasVariants variants',
+        select: 'name slug price originalPrice discount mainImage stock isActive hasVariants variants vendorId',
+        populate: { path: 'vendorId', select: PUBLIC_VENDOR_FIELDS },
       })
       .lean()
       .exec();
