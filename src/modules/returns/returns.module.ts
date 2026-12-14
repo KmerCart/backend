@@ -1,3 +1,4 @@
+import { LogisticsModule } from '../logistics/logistics.module';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ReturnsController } from './returns.controller';
@@ -15,6 +16,7 @@ import { EmailModule } from '../../common/email/email.module';
       { name: User.name, schema: UserSchema },
     ]),
     EmailModule,
+    LogisticsModule,
   ],
   controllers: [ReturnsController],
   providers: [ReturnsService],

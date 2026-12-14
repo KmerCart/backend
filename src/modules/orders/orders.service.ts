@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
@@ -18,6 +19,8 @@ import { LogisticsService, CartQuote } from '../logistics/logistics.service';
 
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     @InjectModel(Order.name) private orderModel: Model<Order>,
     @InjectModel(Cart.name) private cartModel: Model<Cart>,
@@ -466,6 +469,24 @@ export class OrdersService {
     }
 
     const previousStatus = order.status;
+    const isPickup = order.deliveryMethod === 'pickup';
+    if (isPickup && status !== previousStatus) {
+      // Delivery progress on pickup-point orders comes from KmerCart Logistics
+      if (role !== 'admin' && [OrderStatus.SHIPPED, OrderStatus.DELIVERED].includes(status)) {
+        throw new ForbiddenException(
+          'Delivery status for pickup-point orders is updated by KmerCart Logistics',
+        );
+      }
+      if (
+        status === OrderStatus.CANCELLED &&
+        (await this.logisticsService.orderHasMovingParcel(orderId))
+      ) {
+        throw new BadRequestException(
+          'A parcel of this order has already been collected; it can no longer be cancelled',
+        );
+      }
+    }
+
     order.status = status;
     if (trackingNumber !== undefined && trackingNumber !== '') {
       order.trackingNumber = trackingNumber;
@@ -488,6 +509,21 @@ export class OrdersService {
       order.couponCode
     ) {
       await this.couponsService.releaseUsage(order.couponCode);
+    }
+
+    if (isPickup && status !== previousStatus) {
+      if (status === OrderStatus.CANCELLED) {
+        const stuck = await this.logisticsService.cancelOrderShipments(orderId, note);
+        if (stuck.length) {
+          this.logger.warn(`Order ${order.orderNumber}: parcels not cancelled: ${stuck.join(', ')}`);
+        }
+      } else if (role === 'admin' && status === OrderStatus.CONFIRMED) {
+        // Admin confirmation books the parcels with KmerCart Logistics.
+        // Failures are kept on the shipment (booking_failed) and can be retried from the admin page.
+        await this.logisticsService.bookOrder(orderId).catch((err) =>
+          this.logger.warn(`Booking for ${order.orderNumber} failed: ${err?.message}`),
+        );
+      }
     }
 
     // ── Email: notify customer of status change (respect email preferences) ──
@@ -532,6 +568,11 @@ export class OrdersService {
       );
     }
 
+    const isPickup = order.deliveryMethod === 'pickup';
+    if (isPickup && (await this.logisticsService.orderHasMovingParcel(orderId))) {
+      throw new BadRequestException('Order cannot be cancelled at this stage');
+    }
+
     // Restore stock
     for (const item of order.items) {
       await this.productModel.updateOne(
@@ -552,6 +593,10 @@ export class OrdersService {
     // Give the coupon use back
     if (order.couponCode) {
       await this.couponsService.releaseUsage(order.couponCode);
+    }
+
+    if (isPickup) {
+      await this.logisticsService.cancelOrderShipments(orderId, reason || 'Cancelled by customer');
     }
 
     // ── Email: notify customer of cancellation ──

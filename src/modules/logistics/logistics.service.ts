@@ -13,15 +13,10 @@ import { CacheService } from '../../common/cache/cache.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/schemas/notification.schema';
 import { Cart } from '../cart/schemas/cart.schema';
-import { Order, OrderStatus, PaymentStatus } from '../orders/schemas/order.schema';
+import { Order, OrderStatus } from '../orders/schemas/order.schema';
+import { Return, ReturnStatus } from '../returns/schemas/return.schema';
 import { User, UserDocument } from '../users/schemas/user.schema';
-import {
-  callLogistics,
-  LogisticsError,
-  sandboxConfigured,
-  SandboxEvent,
-  SANDBOX_EVENT_TYPES,
-} from './logistics.bridge';
+import { callMarketplace, LogisticsError, logisticsConfigured, logisticsMode } from './logistics.client';
 import { PickupPoint, Shipment, ShipmentDocument, ShipmentStatus } from './schemas/shipment.schema';
 
 export interface AuthUser {
@@ -35,9 +30,12 @@ export interface SellerQuote {
   vendorName: string;
   originCity: string;
   weightGrams: number;
+  itemCount: number;
   quoteId: string;
   feeXaf: number;
   expiresAt: string;
+  serviceLevel?: string;
+  estimatedDeliveryDate?: string;
 }
 
 export interface CartQuote {
@@ -47,10 +45,50 @@ export interface CartQuote {
   currency: 'XAF';
 }
 
+/** Webhook body from KmerCart Logistics (General Marketplace API). */
+export interface MarketplaceEvent {
+  eventId: string;
+  eventType: string;
+  occurredAt?: string;
+  sequence?: number;
+  orderId?: string;
+  fulfilmentId?: string;
+  fulfillmentId?: string;
+  shipmentId?: string;
+  shipmentCode?: string;
+  trackingNumber?: string;
+  status?: string;
+  sandbox?: boolean;
+  returnShipmentId?: string;
+}
+
 const DEFAULT_ITEM_WEIGHT_KG = 0.5;
 const QUOTE_SAFETY_MS = 60_000;
-const ID_RE = /^[\w-]{1,100}$/;
+const DEFAULT_QUOTE_TTL_MS = 15 * 60_000;
+const ID_RE = /^[\w:.-]{1,120}$/;
 const CITY_RE = /^[\p{L}][\p{L} '-]{0,49}$/u;
+
+/** Shipment event → our parcel status. */
+const EVENT_STATUS: Record<string, ShipmentStatus> = {
+  'shipment.created': ShipmentStatus.BOOKED,
+  'shipment.seller_ready': ShipmentStatus.SELLER_READY,
+  'shipment.assigned': ShipmentStatus.ASSIGNED,
+  'shipment.collected': ShipmentStatus.COLLECTED,
+  'shipment.in_transit': ShipmentStatus.IN_TRANSIT,
+  'shipment.arrived': ShipmentStatus.ARRIVED,
+  'shipment.ready_for_pickup': ShipmentStatus.READY_FOR_PICKUP,
+  'shipment.delivered': ShipmentStatus.DELIVERED,
+  'shipment.failed': ShipmentStatus.FAILED,
+  'shipment.cancelled': ShipmentStatus.CANCELLED,
+};
+const RETURN_EVENTS = new Set(['return.created', 'return.in_transit', 'return.completed']);
+/** Parcel has physically left the seller. */
+const MOVING = new Set<ShipmentStatus>([
+  ShipmentStatus.COLLECTED,
+  ShipmentStatus.IN_TRANSIT,
+  ShipmentStatus.ARRIVED,
+  ShipmentStatus.READY_FOR_PICKUP,
+]);
 
 @Injectable()
 export class LogisticsService {
@@ -61,20 +99,21 @@ export class LogisticsService {
     @InjectModel(Order.name) private orderModel: Model<Order>,
     @InjectModel(Cart.name) private cartModel: Model<Cart>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @InjectModel(Return.name) private returnModel: Model<Return>,
     private cache: CacheService,
     private notifications: NotificationsService,
   ) {}
 
   // ───────────────────────── access ─────────────────────────
 
-  /** Sandbox logistics is only offered to allow-listed test accounts (all accounts outside production). */
+  /** Pickup-point delivery is offered when enabled; LOGISTICS_ALLOWED_EMAILS limits it to listed accounts. */
   canUse(user?: AuthUser | null): boolean {
-    if (!user || !sandboxConfigured()) return false;
-    const list = (process.env.LOGISTICS_TEST_EMAILS || '')
+    if (!user || !logisticsConfigured()) return false;
+    const list = (process.env.LOGISTICS_ALLOWED_EMAILS || '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
-    if (list.length === 0) return process.env.NODE_ENV !== 'production';
+    if (list.length === 0) return true;
     return !!user.email && list.includes(user.email.toLowerCase());
   }
 
@@ -84,52 +123,80 @@ export class LogisticsService {
     }
   }
 
-  cities(): string[] {
-    return (process.env.LOGISTICS_CITIES || 'Douala')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => CITY_RE.test(s));
+  async getConfig(user: AuthUser) {
+    const enabled = this.canUse(user);
+    let cities: string[] = [];
+    if (enabled) {
+      try {
+        cities = await this.cities();
+      } catch {
+        cities = [];
+      }
+    }
+    return { enabled: enabled && cities.length > 0, mode: enabled ? logisticsMode() : null, cities };
   }
 
-  getConfig(user: AuthUser) {
-    const enabled = this.canUse(user);
-    return { enabled, mode: enabled ? 'sandbox' : null, cities: enabled ? this.cities() : [] };
+  /** Cities with at least one active pickup point (optionally limited by LOGISTICS_CITIES). */
+  async cities(): Promise<string[]> {
+    const cacheKey = `logistics:${logisticsMode()}:cities`;
+    const cached = await this.cache.get<string[]>(cacheKey);
+    if (cached) return cached;
+    const res = await this.call('getPudoLocations', {});
+    const only = (process.env.LOGISTICS_CITIES || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const set = new Set<string>();
+    for (const p of Array.isArray(res.pudoLocations) ? res.pudoLocations : []) {
+      if (p?.status !== 'active' || typeof p.city !== 'string' || !CITY_RE.test(p.city)) continue;
+      if (only.length && !only.includes(p.city.toLowerCase())) continue;
+      set.add(p.city);
+    }
+    const cities = [...set].sort((a, b) => a.localeCompare(b));
+    await this.cache.set(cacheKey, cities, 600);
+    return cities;
   }
 
   // ───────────────────────── pickup points & quotes ─────────────────────────
 
-  private normaliseCity(city: string): string {
+  private async normaliseCity(city: string): Promise<string> {
     const c = (city || '').trim();
-    if (!CITY_RE.test(c) || !this.cities().some((x) => x.toLowerCase() === c.toLowerCase())) {
-      throw new BadRequestException('Pickup points are not available in that city');
-    }
-    return this.cities().find((x) => x.toLowerCase() === c.toLowerCase())!;
+    const match = CITY_RE.test(c) ? (await this.cities()).find((x) => x.toLowerCase() === c.toLowerCase()) : undefined;
+    if (!match) throw new BadRequestException('Pickup points are not available in that city');
+    return match;
   }
 
   async getPickupPoints(user: AuthUser, cityInput: string): Promise<PickupPoint[]> {
     this.assertCanUse(user);
-    const city = this.normaliseCity(cityInput);
-    const cacheKey = `logistics:pudos:${city.toLowerCase()}`;
+    const city = await this.normaliseCity(cityInput);
+    const cacheKey = `logistics:${logisticsMode()}:pudos:${city.toLowerCase()}`;
     const cached = await this.cache.get<PickupPoint[]>(cacheKey);
     if (cached) return cached;
 
-    const res = await this.call('pudos', { city });
-    const points: PickupPoint[] = (Array.isArray(res.points) ? res.points : [])
+    const res = await this.call('getPudoLocations', { city });
+    const str = (v: any, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
+    const points: PickupPoint[] = (Array.isArray(res.pudoLocations) ? res.pudoLocations : [])
       .filter(
         (p: any) =>
           p &&
           typeof p.id === 'string' &&
           ID_RE.test(p.id) &&
           typeof p.name === 'string' &&
-          p.name.length <= 200,
+          p.status === 'active' &&
+          (p.availableCapacity == null || p.availableCapacity > 0),
       )
       .map((p: any) => ({
         id: p.id,
-        name: p.name,
-        landmark: typeof p.landmark === 'string' ? p.landmark.slice(0, 300) : '',
+        code: str(p.code, 40),
+        name: str(p.name),
+        landmark: str(p.landmark, 300),
+        address: str(p.address, 300),
+        neighbourhood: str(p.neighbourhood, 100),
+        openingHours: str(p.openingHours, 100),
         city,
-      }));
-    await this.cache.set(cacheKey, points, 600);
+      }))
+      .sort((a: PickupPoint, b: PickupPoint) => a.name.localeCompare(b.name));
+    await this.cache.set(cacheKey, points, 300);
     return points;
   }
 
@@ -143,11 +210,11 @@ export class LogisticsService {
 
   /**
    * Price delivery of the caller's cart to a pickup point: one quote per seller.
-   * The result is remembered for this user so the order uses the fee they were shown.
+   * The result is remembered for this user so the order charges the fee they were shown.
    */
   async quoteCart(user: AuthUser, cityInput: string, pudoId: string): Promise<CartQuote> {
     this.assertCanUse(user);
-    const city = this.normaliseCity(cityInput);
+    const city = await this.normaliseCity(cityInput);
     if (!ID_RE.test(pudoId || '')) throw new BadRequestException('Invalid pickup point');
 
     const points = await this.getPickupPoints(user, city);
@@ -166,7 +233,7 @@ export class LogisticsService {
     const signature = this.cartSignature(
       lines.map((l: any) => ({ productId: l.product._id.toString(), quantity: l.quantity })),
     );
-    const cacheKey = `logistics:quote:${user.id}`;
+    const cacheKey = `logistics:${logisticsMode()}:quote:${user.id}`;
     const previous = await this.cache.get<{ signature: string; quote: CartQuote }>(cacheKey);
     if (
       previous &&
@@ -178,13 +245,14 @@ export class LogisticsService {
     }
 
     // Group the cart by seller
-    const groups = new Map<string, { grams: number }>();
+    const groups = new Map<string, { grams: number; count: number }>();
     for (const l of lines as any[]) {
       const vid = l.product.vendorId?.toString();
       if (!vid) throw new BadRequestException(`${l.product.name} has no seller`);
       const kg = l.product.weight > 0 ? l.product.weight : DEFAULT_ITEM_WEIGHT_KG;
-      const g = groups.get(vid) || { grams: 0 };
+      const g = groups.get(vid) || { grams: 0, count: 0 };
       g.grams += Math.round(kg * 1000) * l.quantity;
+      g.count += l.quantity;
       groups.set(vid, g);
     }
 
@@ -192,21 +260,18 @@ export class LogisticsService {
     for (const [vendorId, g] of groups) {
       const vendor = await this.userModel
         .findById(vendorId)
-        .select('firstName vendorProfile.businessName vendorProfile.businessAddress.city')
+        .select('firstName lastName vendorProfile.businessName vendorProfile.businessAddress.city')
         .lean();
-      const weightGrams = Math.max(100, g.grams);
-      if (weightGrams > 30000) {
-        throw new BadRequestException('Parcel is too heavy for pickup-point delivery (max 30 kg per seller)');
+      const vendorName = this.vendorName(vendor);
+      const originCity = (vendor as any)?.vendorProfile?.businessAddress?.city;
+      if (!originCity) {
+        throw new BadRequestException(
+          `${vendorName} has not set a pickup city yet, so pickup-point delivery is unavailable for their items`,
+        );
       }
-      const originCity = this.originCity(vendor);
-      const q = await this.requestQuote(originCity, pudoId, weightGrams);
-      sellers.push({
-        vendorId,
-        vendorName: (vendor as any)?.vendorProfile?.businessName || (vendor as any)?.firstName || 'Seller',
-        originCity,
-        weightGrams,
-        ...q,
-      });
+      const weightGrams = Math.max(100, g.grams);
+      const q = await this.requestQuote({ vendorId, vendorName, originCity, pudoId, weightGrams, count: g.count });
+      sellers.push({ vendorId, vendorName, originCity, weightGrams, itemCount: g.count, ...q });
     }
 
     const quote: CartQuote = {
@@ -220,32 +285,56 @@ export class LogisticsService {
   }
 
   async forgetQuote(userId: string) {
-    await this.cache.del(`logistics:quote:${userId}`);
+    await this.cache.del(`logistics:${logisticsMode()}:quote:${userId}`);
   }
 
-  private originCity(vendor: any): string {
+  private vendorName(vendor: any): string {
     return (
-      process.env.KC_SANDBOX_ORIGIN_CITY ||
-      vendor?.vendorProfile?.businessAddress?.city ||
-      'Douala'
+      vendor?.vendorProfile?.businessName ||
+      [vendor?.firstName, vendor?.lastName].filter(Boolean).join(' ') ||
+      'Seller'
     );
   }
 
-  private async requestQuote(originCity: string, pudoId: string, weightGrams: number) {
-    const res = await this.call('quote', { originCity, pudoId, weightGrams });
-    const expires = Date.parse(res.expiresAt);
+  private async requestQuote(p: {
+    vendorId: string;
+    vendorName: string;
+    originCity: string;
+    pudoId: string;
+    weightGrams: number;
+    count: number;
+  }) {
+    const res = await this.call('calculateDeliveryQuote', {
+      pickupPointId: p.pudoId,
+      sellerId: p.vendorId,
+      seller: { name: p.vendorName, town: p.originCity },
+      parcel: { weightKg: p.weightGrams / 1000, count: p.count },
+    });
+    const q = res.quote || {};
+    if (q.available !== true) {
+      const reason = typeof q.reason === 'string' ? q.reason : 'Delivery is unavailable';
+      this.logger.warn(`Quote unavailable for seller ${p.vendorId}: ${q.reasonCode || 'UNKNOWN'}`);
+      throw new BadRequestException(`${p.vendorName}: ${reason}`);
+    }
+    const expires = q.expiresAt ? Date.parse(q.expiresAt) : Date.now() + DEFAULT_QUOTE_TTL_MS;
     if (
-      typeof res.quoteId !== 'string' ||
-      !ID_RE.test(res.quoteId) ||
-      res.pudoId !== pudoId ||
-      !Number.isSafeInteger(res.feeXaf) ||
-      res.feeXaf < 0 ||
+      typeof q.quoteId !== 'string' ||
+      !ID_RE.test(q.quoteId) ||
+      !Number.isSafeInteger(q.deliveryFee) ||
+      q.deliveryFee < 0 ||
+      (q.currency && q.currency !== 'XAF') ||
       !Number.isFinite(expires) ||
       expires <= Date.now()
     ) {
       throw new ServiceUnavailableException('Delivery quote was invalid. Please try again.');
     }
-    return { quoteId: res.quoteId as string, feeXaf: res.feeXaf as number, expiresAt: new Date(expires).toISOString() };
+    return {
+      quoteId: q.quoteId as string,
+      feeXaf: q.deliveryFee as number,
+      expiresAt: new Date(expires).toISOString(),
+      serviceLevel: typeof q.serviceLevel === 'string' ? q.serviceLevel : undefined,
+      estimatedDeliveryDate: typeof res.estimatedDeliveryDate === 'string' ? res.estimatedDeliveryDate : undefined,
+    };
   }
 
   /** Create one shipment record per seller for a new pickup-point order. */
@@ -255,96 +344,84 @@ export class LogisticsService {
       orderNumber: order.orderNumber,
       customerId: order.customerId,
       vendorId: new Types.ObjectId(s.vendorId),
+      vendorName: s.vendorName,
       // Globally unique (order numbers repeat across databases, e.g. local tests vs live)
       fulfilmentId: `FUL-${order._id.toString()}-${i + 1}`,
+      environment: logisticsMode(),
       originCity: s.originCity,
       pickupPoint: quote.pickupPoint,
       weightGrams: s.weightGrams,
+      itemCount: s.itemCount,
       quoteId: s.quoteId,
       quoteExpiresAt: new Date(s.expiresAt),
+      serviceLevel: s.serviceLevel,
+      estimatedDeliveryDate: s.estimatedDeliveryDate,
       feeXaf: s.feeXaf,
       status: ShipmentStatus.QUOTED,
     }));
     await this.shipmentModel.insertMany(docs);
   }
 
-  // ───────────────────────── payment & booking ─────────────────────────
+  // ───────────────────────── booking (admin confirmation) ─────────────────────────
 
-  /** Sandbox-only stand-in for a payment provider: marks the order paid, then books its parcels. */
-  async simulatePayment(orderId: string, user: AuthUser) {
-    this.assertCanUse(user);
-    const order = await this.loadOrder(orderId);
-    if (order.customerId.toString() !== user.id) throw new ForbiddenException('Access denied');
-    if ((order as any).deliveryMethod !== 'pickup') {
-      throw new BadRequestException('Test payment is only available for pickup-point orders');
-    }
-    if (order.status === OrderStatus.CANCELLED) throw new BadRequestException('Order is cancelled');
-
-    if (order.paymentStatus !== PaymentStatus.PAID) {
-      await this.orderModel.updateOne(
-        { _id: order._id, paymentStatus: { $ne: PaymentStatus.PAID } },
-        {
-          $set: { paymentStatus: PaymentStatus.PAID, status: OrderStatus.CONFIRMED },
-          $push: {
-            statusHistory: {
-              status: OrderStatus.CONFIRMED,
-              timestamp: new Date(),
-              note: 'Payment received (sandbox test payment)',
-            },
-          },
-        },
-      );
-    }
-    return this.bookOrder(orderId);
-  }
-
-  /** Book every parcel of a paid order that is not booked yet. Safe to call again. */
+  /** Book every parcel of a confirmed order that is not booked yet. Safe to call again. */
   async bookOrder(orderId: string) {
     const order = await this.loadOrder(orderId);
-    if (order.paymentStatus !== PaymentStatus.PAID) {
-      throw new BadRequestException('Order is not paid');
+    if (order.deliveryMethod !== 'pickup') throw new BadRequestException('Not a pickup-point order');
+    if ([OrderStatus.CANCELLED, OrderStatus.REFUNDED, OrderStatus.PENDING].includes(order.status)) {
+      throw new BadRequestException('Confirm the order before booking delivery');
     }
     const pending = await this.shipmentModel.find({
       orderId: order._id,
-      status: { $in: [ShipmentStatus.QUOTED, ShipmentStatus.FAILED] },
+      status: { $in: [ShipmentStatus.QUOTED, ShipmentStatus.BOOKING_FAILED] },
     });
-    for (const s of pending) {
-      await this.bookOne(s);
-    }
+    for (const s of pending) await this.bookOne(s, order);
 
     const shipments = await this.shipmentModel.find({ orderId: order._id }).lean();
     const booked = shipments.filter((s) => s.trackingNumber);
     if (booked.length) {
-      const update: any = { $set: { trackingNumber: booked.map((s) => s.trackingNumber).join(', ') } };
-      const allBooked = booked.length === shipments.length;
-      if (allBooked) {
-        update.$push = {
-          statusHistory: {
-            status: OrderStatus.PROCESSING,
-            timestamp: new Date(),
-            note: `Parcel booked with KmerCart Logistics (${booked.map((s) => s.trackingNumber).join(', ')})`,
+      const tracking = booked.map((s) => s.trackingNumber).join(', ');
+      await this.orderModel.updateOne({ _id: order._id }, { $set: { trackingNumber: tracking } });
+      if (booked.length === shipments.length) {
+        await this.orderModel.updateOne(
+          { _id: order._id, status: OrderStatus.CONFIRMED },
+          {
+            $set: { status: OrderStatus.PROCESSING },
+            $push: {
+              statusHistory: {
+                status: OrderStatus.PROCESSING,
+                timestamp: new Date(),
+                note: `Parcel booked with KmerCart Logistics (${tracking})`,
+              },
+            },
           },
-        };
-        update.$set.status = OrderStatus.PROCESSING;
-        await this.orderModel.updateOne({ _id: order._id, status: OrderStatus.CONFIRMED }, update);
-      } else {
-        await this.orderModel.updateOne({ _id: order._id }, { $set: update.$set });
+        );
       }
     }
     return this.publicShipments(shipments);
   }
 
-  private async bookOne(s: ShipmentDocument) {
+  private async bookOne(s: ShipmentDocument, order: any) {
     const book = async () => {
       if (!s.quoteId || !s.quoteExpiresAt || s.quoteExpiresAt.getTime() - Date.now() < 30_000) {
         await this.requote(s);
       }
-      return this.call('shipment', {
+      const items = (order.items || []).filter((i: any) => i.vendorId?.toString() === s.vendorId.toString());
+      const description =
+        items.map((i: any) => `${i.quantity}× ${i.name}`).join(', ').slice(0, 200) || 'Marketplace order';
+      return callMarketplace('createShipment', {
         orderId: s.orderNumber,
-        fulfilmentId: s.fulfilmentId,
-        quoteId: s.quoteId,
-        pudoId: s.pickupPoint.id,
-        idempotencyKey: s.fulfilmentId,
+        fulfillmentId: s.fulfilmentId,
+        sellerId: s.vendorId.toString(),
+        customerReference: s.orderNumber,
+        seller: { name: s.vendorName, town: s.originCity },
+        pickupPointId: s.pickupPoint.id,
+        recipient: { name: order.shippingAddress?.fullName, phone: order.shippingAddress?.phone },
+        parcel: { description, weightKg: s.weightGrams / 1000, count: s.itemCount || 1 },
+        serviceType: s.serviceLevel,
+        quoteReference: s.quoteId,
+        paymentReference: `${order.paymentMethod || 'unknown'}:${s.orderNumber}`,
+        orderCreatedAt: new Date(order.createdAt).toISOString(),
       });
     };
 
@@ -355,10 +432,14 @@ export class LogisticsService {
       } catch (err) {
         if (!(err instanceof LogisticsError)) throw err;
         if (err.code === 'TIMEOUT' || err.code === 'NETWORK' || err.httpStatus >= 500) {
-          // The booking may have gone through: reconcile by fulfilment before asking for a new quote
-          result = await this.lookup('status', { fulfilmentId: s.fulfilmentId }).catch(() => null);
+          // The booking may have gone through: reconcile by order + fulfilment before retrying
+          const found = await callMarketplace('getShipment', {
+            orderId: s.orderNumber,
+            fulfillmentId: s.fulfilmentId,
+          }).catch(() => null);
+          result = found ? found.shipment || found : null;
           if (!result) throw err;
-        } else if (['QUOTE_EXPIRED', 'QUOTE_NOT_ACTIVE', 'QUOTE_NOT_FOUND'].includes(err.code)) {
+        } else if (err.code === 'ESTIMATE_EXPIRED') {
           s.quoteId = undefined as any;
           result = await book();
         } else {
@@ -366,8 +447,9 @@ export class LogisticsService {
         }
       }
 
+      const fid = result.fulfillmentId ?? result.fulfilmentId;
       if (
-        result.fulfilmentId !== s.fulfilmentId ||
+        (fid && fid !== s.fulfilmentId) ||
         typeof result.shipmentId !== 'string' ||
         !ID_RE.test(result.shipmentId) ||
         typeof result.trackingNumber !== 'string' ||
@@ -380,89 +462,270 @@ export class LogisticsService {
       }
       s.shipmentId = result.shipmentId;
       s.trackingNumber = result.trackingNumber;
-      s.status = ShipmentStatus.BOOKED;
-      s.bookedAt = new Date();
+      if (typeof result.shipmentCode === 'string') s.shipmentCode = result.shipmentCode;
+      if (typeof result.estimatedDeliveryDate === 'string') s.estimatedDeliveryDate = result.estimatedDeliveryDate;
+      if (result.promisedFrom) s.promisedFrom = new Date(result.promisedFrom);
+      if (result.promisedUntil) s.promisedUntil = new Date(result.promisedUntil);
+      if (s.status === ShipmentStatus.QUOTED || s.status === ShipmentStatus.BOOKING_FAILED) {
+        s.status = ShipmentStatus.BOOKED;
+      }
+      s.bookedAt = s.bookedAt || new Date();
       s.lastError = undefined as any;
       await s.save();
-      this.logger.log(`Booked ${s.fulfilmentId} → ${s.shipmentId} (${s.trackingNumber})`);
+      this.logger.log(
+        `Booked ${s.fulfilmentId} → ${s.shipmentId} (${s.trackingNumber})${result.duplicate ? ' [duplicate]' : ''}`,
+      );
+      await this.notify(
+        s.vendorId.toString(),
+        NotificationType.ORDER_PLACED,
+        'Parcel booked for collection',
+        `Order ${s.orderNumber}: pack the parcel and mark it as packed. Tracking ${s.trackingNumber}.`,
+        `/vendor/orders/${s.orderId}`,
+      );
     } catch (err: any) {
-      const code = err instanceof LogisticsError ? err.code : 'ERROR';
+      const code =
+        err instanceof LogisticsError ? err.code : typeof err?.message === 'string' ? err.message : 'ERROR';
       this.logger.warn(`Booking ${s.fulfilmentId} failed: ${code}`);
       await this.shipmentModel.updateOne(
         { _id: s._id, shipmentId: { $exists: false } },
-        { $set: { status: ShipmentStatus.FAILED, lastError: code } },
+        { $set: { status: ShipmentStatus.BOOKING_FAILED, lastError: String(code).slice(0, 200) } },
       );
     }
   }
 
   private async requote(s: ShipmentDocument) {
-    const q = await this.requestQuote(s.originCity, s.pickupPoint.id, s.weightGrams);
+    const q = await this.requestQuote({
+      vendorId: s.vendorId.toString(),
+      vendorName: s.vendorName,
+      originCity: s.originCity,
+      pudoId: s.pickupPoint.id,
+      weightGrams: s.weightGrams,
+      count: s.itemCount || 1,
+    });
     if (q.feeXaf !== s.feeXaf) {
       this.logger.warn(`Fee for ${s.fulfilmentId} changed ${s.feeXaf} → ${q.feeXaf}; customer keeps the charged fee`);
     }
     s.quoteId = q.quoteId;
     s.quoteExpiresAt = new Date(q.expiresAt);
+    if (q.serviceLevel) s.serviceLevel = q.serviceLevel;
     await s.save();
   }
 
-  // ───────────────────────── callbacks ─────────────────────────
+  // ───────────────────────── seller readiness, cancel, returns ─────────────────────────
 
-  /** Apply one verified sandbox callback. Throws 503 so the sender retries when we can't apply it yet. */
-  async acceptEvent(e: SandboxEvent) {
-    const row = await this.shipmentModel.findOne({ fulfilmentId: e.fulfilmentId });
-    if (!row || row.shipmentId !== e.shipmentId || row.trackingNumber !== e.trackingNumber) {
+  /** Seller has packed the parcel. */
+  async markSellerReady(fulfilmentId: string, user: AuthUser, note?: string) {
+    const s = await this.shipmentModel.findOne({ fulfilmentId });
+    if (!s) throw new NotFoundException('Parcel not found');
+    if (user.role !== 'admin' && !(user.role === 'vendor' && s.vendorId.toString() === user.id)) {
+      throw new ForbiddenException('Access denied');
+    }
+    if (!s.shipmentId) throw new BadRequestException('This parcel has not been booked yet');
+    if (s.status === ShipmentStatus.SELLER_READY) return this.publicShipments([s.toObject()])[0];
+    if (s.status !== ShipmentStatus.BOOKED) throw new BadRequestException('This parcel is already on its way');
+
+    await this.call('confirmSellerReadiness', { shipmentId: s.shipmentId, note: note?.slice(0, 300) });
+    await this.shipmentModel.updateOne(
+      { _id: s._id, status: ShipmentStatus.BOOKED },
+      { $set: { status: ShipmentStatus.SELLER_READY, sellerReadyAt: new Date() } },
+    );
+    const fresh = await this.shipmentModel.findById(s._id).lean();
+    return this.publicShipments([fresh])[0];
+  }
+
+  /**
+   * Cancel all parcels of an order. Unbooked parcels are cancelled locally.
+   * Returns the parcels that could not be cancelled (already collected).
+   */
+  async cancelOrderShipments(orderId: string, reason?: string): Promise<string[]> {
+    const shipments = await this.shipmentModel.find({
+      orderId: new Types.ObjectId(orderId),
+      status: { $nin: [ShipmentStatus.CANCELLED, ShipmentStatus.DELIVERED] },
+    });
+    const notCancelled: string[] = [];
+    for (const s of shipments) {
+      if (!s.shipmentId) {
+        await this.shipmentModel.updateOne({ _id: s._id }, { $set: { status: ShipmentStatus.CANCELLED } });
+        continue;
+      }
+      try {
+        await callMarketplace('cancelShipment', {
+          shipmentId: s.shipmentId,
+          reason: (reason || 'Order cancelled').slice(0, 300),
+        });
+        await this.shipmentModel.updateOne({ _id: s._id }, { $set: { status: ShipmentStatus.CANCELLED } });
+      } catch (err: any) {
+        const code = err instanceof LogisticsError ? err.code : 'ERROR';
+        this.logger.warn(`Cancel ${s.fulfilmentId} failed: ${code}`);
+        await this.shipmentModel.updateOne({ _id: s._id }, { $set: { lastError: `CANCEL_${code}` } });
+        notCancelled.push(s.trackingNumber || s.fulfilmentId);
+      }
+    }
+    return notCancelled;
+  }
+
+  /** Whether any parcel of the order has left the seller (the order can then no longer be cancelled). */
+  async orderHasMovingParcel(orderId: string): Promise<boolean> {
+    return !!(await this.shipmentModel.exists({
+      orderId: new Types.ObjectId(orderId),
+      status: { $in: [...MOVING, ShipmentStatus.DELIVERED] },
+    }));
+  }
+
+  /** A return was approved: book the return leg for that seller's delivered parcel. */
+  async createReturnForReturn(ret: { _id: any; orderId: any; vendorId?: any; reason?: string }) {
+    if (!logisticsConfigured()) return null;
+    const s = await this.shipmentModel.findOne({
+      orderId: ret.orderId,
+      ...(ret.vendorId ? { vendorId: ret.vendorId } : {}),
+      status: ShipmentStatus.DELIVERED,
+      returnShipmentId: { $exists: false },
+      environment: logisticsMode(),
+    });
+    if (!s) return null;
+    try {
+      const res = await callMarketplace('createReturnShipment', {
+        shipmentId: s.shipmentId,
+        reason: (ret.reason || 'Customer return').slice(0, 300),
+      });
+      const r = res.returnShipment || res.return || res;
+      const returnShipmentId = r.returnShipmentId || r.shipmentId;
+      await this.shipmentModel.updateOne(
+        { _id: s._id },
+        {
+          $set: {
+            returnId: ret._id,
+            returnShipmentId,
+            returnTrackingNumber: r.trackingNumber,
+            returnStatus: 'created',
+          },
+        },
+      );
+      return { returnShipmentId, trackingNumber: r.trackingNumber };
+    } catch (err: any) {
+      const code = err instanceof LogisticsError ? err.code : 'ERROR';
+      this.logger.warn(`Return shipment for ${s.fulfilmentId} failed: ${code}`);
+      await this.shipmentModel.updateOne({ _id: s._id }, { $set: { lastError: `RETURN_${code}` } });
+      return null;
+    }
+  }
+
+  // ───────────────────────── webhooks ─────────────────────────
+
+  /** Apply one verified webhook. Throws 503 so the sender retries when we can't apply it yet. */
+  async acceptEvent(e: MarketplaceEvent) {
+    if (typeof e?.eventId !== 'string' || !ID_RE.test(e.eventId) || typeof e.eventType !== 'string') {
+      throw new BadRequestException('Invalid event');
+    }
+    if ((e.sandbox === true) !== (logisticsMode() === 'sandbox')) {
+      this.logger.warn(`Ignoring ${e.eventId}: environment does not match ${logisticsMode()}`);
+      return { ignored: 'environment' };
+    }
+    const fid = e.fulfilmentId || e.fulfillmentId;
+    const or: any[] = [];
+    if (fid) or.push({ fulfilmentId: fid });
+    if (e.shipmentId) or.push({ shipmentId: e.shipmentId }, { returnShipmentId: e.shipmentId });
+    if (e.returnShipmentId) or.push({ returnShipmentId: e.returnShipmentId });
+    const row = or.length ? await this.shipmentModel.findOne({ $or: or }) : null;
+    if (!row) throw new ServiceUnavailableException(); // not booked on our side yet: retry later
+    if (
+      e.eventType.startsWith('shipment.') &&
+      row.trackingNumber &&
+      e.trackingNumber &&
+      e.trackingNumber !== row.trackingNumber
+    ) {
+      this.logger.error(`Tracking mismatch on ${e.eventId}`);
       throw new ServiceUnavailableException();
     }
-    if (row.events.some((x) => x.eventId === e.eventId) || e.sequence <= row.sequence) {
-      return { ignored: true };
-    }
-    if (e.sequence !== row.sequence + 1 || SANDBOX_EVENT_TYPES[row.sequence] !== e.type) {
-      throw new ServiceUnavailableException();
-    }
-    const status = e.type.slice('shipment.'.length) as ShipmentStatus;
-    const now = new Date();
-    const res = await this.shipmentModel.updateOne(
-      { _id: row._id, sequence: row.sequence, 'events.eventId': { $ne: e.eventId } },
+
+    const occurredAt = e.occurredAt && Number.isFinite(Date.parse(e.occurredAt)) ? new Date(e.occurredAt) : new Date();
+    const seq = Number.isSafeInteger(e.sequence) ? (e.sequence as number) : undefined;
+    const pushed = await this.shipmentModel.updateOne(
+      { _id: row._id, 'events.eventId': { $ne: e.eventId } },
       {
-        $set: { sequence: e.sequence, status, lastEventAt: now },
-        $push: { events: { eventId: e.eventId, sequence: e.sequence, type: e.type, receivedAt: now } },
+        $push: {
+          events: {
+            eventId: e.eventId,
+            sequence: seq,
+            type: e.eventType,
+            status: typeof e.status === 'string' ? e.status.slice(0, 60) : undefined,
+            occurredAt,
+            receivedAt: new Date(),
+          },
+        },
+        $set: { lastEventAt: new Date() },
       },
     );
-    if (res.modifiedCount === 0) {
-      // A concurrent delivery of the same event won the race
-      const fresh = await this.shipmentModel.findById(row._id).lean();
-      if (fresh && (fresh.sequence >= e.sequence)) return { ignored: true };
-      throw new ServiceUnavailableException();
+    if (pushed.modifiedCount === 0) return { ignored: 'duplicate' };
+
+    // Return leg
+    if (RETURN_EVENTS.has(e.eventType)) {
+      const returnStatus = e.eventType.slice('return.'.length);
+      await this.shipmentModel.updateOne({ _id: row._id }, { $set: { returnStatus } });
+      const next =
+        returnStatus === 'in_transit' ? ReturnStatus.SHIPPED : returnStatus === 'completed' ? ReturnStatus.RECEIVED : null;
+      if (row.returnId && next) {
+        const allowedFrom =
+          next === ReturnStatus.SHIPPED ? [ReturnStatus.APPROVED] : [ReturnStatus.APPROVED, ReturnStatus.SHIPPED];
+        await this.returnModel.updateOne(
+          { _id: row.returnId, status: { $in: allowedFrom } },
+          {
+            $set: { status: next },
+            $push: { statusHistory: { status: next, timestamp: new Date(), note: `KmerCart Logistics: ${e.eventType}` } },
+          },
+        );
+      }
+      return { accepted: true };
     }
 
-    await this.applyToOrder(row.orderId, row.pickupPoint, e.type).catch((err) =>
-      this.logger.error(`Order update after ${e.eventId} failed: ${err?.message}`),
-    );
+    // Outbound parcel: only move forward (events can arrive out of order)
+    const status = EVENT_STATUS[e.eventType];
+    if (!status) return { accepted: true, note: 'unknown event type recorded' };
+    const filter: any = { _id: row._id };
+    if (seq !== undefined) filter.sequence = { $lt: seq };
+    const set: any = { status };
+    if (seq !== undefined) set.sequence = seq;
+    if (!row.shipmentId && e.shipmentId) set.shipmentId = e.shipmentId;
+    if (!row.trackingNumber && e.trackingNumber) set.trackingNumber = e.trackingNumber;
+    if (!row.shipmentCode && e.shipmentCode) set.shipmentCode = e.shipmentCode;
+    if (status === ShipmentStatus.SELLER_READY && !row.sellerReadyAt) set.sellerReadyAt = occurredAt;
+    const moved = await this.shipmentModel.updateOne(filter, { $set: set });
+    if (moved.modifiedCount) {
+      await this.applyToOrder(row, status).catch((err) =>
+        this.logger.error(`Order update after ${e.eventId} failed: ${err?.message}`),
+      );
+    }
     return { accepted: true };
   }
 
-  private async applyToOrder(orderId: Types.ObjectId, pudo: PickupPoint, type: string) {
+  private async applyToOrder(row: ShipmentDocument, status: ShipmentStatus) {
+    const orderId = row.orderId;
     const order = await this.orderModel.findById(orderId).select('orderNumber customerId status').lean();
     if (!order) return;
     const link = `/orders/${orderId}`;
     const customerId = order.customerId.toString();
+    const pudo = row.pickupPoint;
+    const history = (s: OrderStatus, note: string) => ({ status: s, timestamp: new Date(), note });
 
-    if (type === 'shipment.collected') {
+    if (MOVING.has(status)) {
       const r = await this.orderModel.updateOne(
         { _id: orderId, status: { $in: [OrderStatus.CONFIRMED, OrderStatus.PROCESSING] } },
         {
           $set: { status: OrderStatus.SHIPPED },
-          $push: { statusHistory: { status: OrderStatus.SHIPPED, timestamp: new Date(), note: 'Parcel collected by KmerCart Logistics' } },
+          $push: { statusHistory: history(OrderStatus.SHIPPED, 'Parcel collected by KmerCart Logistics') },
         },
       );
       if (r.modifiedCount) {
         await this.notify(customerId, NotificationType.ORDER_SHIPPED, 'Your order is on its way',
           `Order ${order.orderNumber} was collected from the seller.`, link);
       }
-    } else if (type === 'shipment.ready_for_pickup') {
+    }
+    if (status === ShipmentStatus.READY_FOR_PICKUP) {
       await this.notify(customerId, NotificationType.ORDER_SHIPPED, 'Ready for pickup',
-        `A parcel from order ${order.orderNumber} is ready at ${pudo.name}${pudo.landmark ? ` (${pudo.landmark})` : ''}.`, link);
-    } else if (type === 'shipment.delivered') {
+        `A parcel from order ${order.orderNumber} is ready at ${pudo.name}${pudo.address ? `, ${pudo.address}` : ''}. Tracking ${row.trackingNumber}.`,
+        link);
+    }
+    if (status === ShipmentStatus.DELIVERED) {
       const open = await this.shipmentModel.countDocuments({
         orderId,
         status: { $nin: [ShipmentStatus.DELIVERED, ShipmentStatus.CANCELLED] },
@@ -472,13 +735,27 @@ export class LogisticsService {
         { _id: orderId, status: { $nin: [OrderStatus.DELIVERED, OrderStatus.CANCELLED, OrderStatus.REFUNDED] } },
         {
           $set: { status: OrderStatus.DELIVERED, deliveredAt: new Date() },
-          $push: { statusHistory: { status: OrderStatus.DELIVERED, timestamp: new Date(), note: 'Collected by the customer at the pickup point' } },
+          $push: { statusHistory: history(OrderStatus.DELIVERED, 'Collected by the customer at the pickup point') },
         },
       );
       if (r.modifiedCount) {
         await this.notify(customerId, NotificationType.ORDER_DELIVERED, 'Order delivered',
           `Order ${order.orderNumber} has been collected. You can now review your items.`, link);
       }
+    }
+    if (status === ShipmentStatus.FAILED) {
+      await this.orderModel.updateOne(
+        { _id: orderId },
+        { $push: { statusHistory: history(order.status as OrderStatus, `Delivery problem reported by KmerCart Logistics (${row.trackingNumber})`) } },
+      );
+      await this.notify(customerId, NotificationType.ORDER_SHIPPED, 'Delivery problem',
+        `There is a problem with a parcel from order ${order.orderNumber}. Our team will contact you.`, link);
+    }
+    if (status === ShipmentStatus.CANCELLED) {
+      await this.orderModel.updateOne(
+        { _id: orderId },
+        { $push: { statusHistory: history(order.status as OrderStatus, `Parcel ${row.trackingNumber || row.fulfilmentId} cancelled by KmerCart Logistics`) } },
+      );
     }
   }
 
@@ -503,19 +780,20 @@ export class LogisticsService {
     const shipments = await this.shipmentModel.find(filter).sort({ fulfilmentId: 1 }).lean();
     const result: any[] = this.publicShipments(shipments);
 
-    if (live && sandboxConfigured()) {
+    if (live && logisticsConfigured()) {
       await Promise.all(
         result.map(async (s) => {
-          if (!s.shipmentId) return;
+          if (!s.shipmentId || s.environment !== logisticsMode()) return;
           try {
-            const t = await this.lookup('tracking', { shipmentId: s.shipmentId });
+            const t = await callMarketplace('getShipmentTracking', { shipmentId: s.shipmentId });
             s.live = {
-              status: typeof t.status === 'string' ? t.status : undefined,
-              estimatedDeliveryDate: typeof t.estimatedDeliveryDate === 'string' ? t.estimatedDeliveryDate : undefined,
-              lastSuccessfulUpdate: typeof t.lastSuccessfulUpdate === 'string' ? t.lastSuccessfulUpdate : undefined,
-              events: (Array.isArray(t.events) ? t.events : []).map((ev: any) => ({
+              status: typeof t.shipment?.status === 'string' ? t.shipment.status : undefined,
+              estimatedDeliveryDate:
+                typeof t.shipment?.estimatedDeliveryDate === 'string' ? t.shipment.estimatedDeliveryDate : undefined,
+              timeline: (Array.isArray(t.timeline) ? t.timeline : []).slice(0, 50).map((ev: any) => ({
                 sequence: ev?.sequence,
                 eventType: ev?.eventType,
+                status: ev?.status,
                 occurredAt: ev?.occurredAt,
               })),
             };
@@ -526,13 +804,12 @@ export class LogisticsService {
       );
     }
     return {
-      deliveryMethod: (order as any).deliveryMethod || 'address',
-      canSimulatePayment:
-        isOwner &&
-        this.canUse(user) &&
-        (order as any).deliveryMethod === 'pickup' &&
-        order.paymentStatus !== PaymentStatus.PAID &&
-        order.status !== OrderStatus.CANCELLED,
+      deliveryMethod: order.deliveryMethod || 'address',
+      mode: logisticsMode(),
+      canBook:
+        user.role === 'admin' &&
+        result.some((s) => s.status === 'quoted' || s.status === 'booking_failed') &&
+        ![OrderStatus.PENDING, OrderStatus.CANCELLED, OrderStatus.REFUNDED].includes(order.status),
       shipments: result,
     };
   }
@@ -541,23 +818,32 @@ export class LogisticsService {
     return shipments.map((s) => ({
       fulfilmentId: s.fulfilmentId,
       vendorId: s.vendorId?.toString(),
+      vendorName: s.vendorName,
+      environment: s.environment,
       pickupPoint: s.pickupPoint,
       originCity: s.originCity,
       weightGrams: s.weightGrams,
       feeXaf: s.feeXaf,
+      serviceLevel: s.serviceLevel,
       shipmentId: s.shipmentId,
+      shipmentCode: s.shipmentCode,
       trackingNumber: s.trackingNumber,
+      estimatedDeliveryDate: s.estimatedDeliveryDate,
       status: s.status,
       sequence: s.sequence,
-      events: (s.events || []).map((e: any) => ({ sequence: e.sequence, type: e.type, receivedAt: e.receivedAt })),
+      events: (s.events || []).map((e: any) => ({
+        sequence: e.sequence,
+        type: e.type,
+        occurredAt: e.occurredAt,
+        receivedAt: e.receivedAt,
+      })),
       bookedAt: s.bookedAt,
+      sellerReadyAt: s.sellerReadyAt,
       lastEventAt: s.lastEventAt,
       lastError: s.lastError,
+      returnTrackingNumber: s.returnTrackingNumber,
+      returnStatus: s.returnStatus,
     }));
-  }
-
-  private async lookup(op: 'status' | 'tracking', ref: Record<string, string>) {
-    return this.call(op, ref);
   }
 
   private async loadOrder(orderId: string) {
@@ -567,24 +853,22 @@ export class LogisticsService {
     return order as any;
   }
 
-  /** Call the sandbox and turn its errors into user-safe HTTP errors. */
-  private async call(op: Parameters<typeof callLogistics>[0], payload: object) {
+  /** Call the API and turn its errors into user-safe HTTP errors. */
+  private async call(op: string, payload: Record<string, any>) {
     try {
-      return await callLogistics(op, payload);
+      return await callMarketplace(op, payload);
     } catch (err) {
       if (!(err instanceof LogisticsError)) throw err;
       this.logger.warn(`Logistics ${op} failed: ${err.code} (${err.httpStatus})`);
-      if (op === 'shipment' || op === 'status' || op === 'tracking') throw err;
-      if (['CITY_MISMATCH', 'PUDO_NOT_FOUND', 'PUDO_UNAVAILABLE', 'PUDO_FULL', 'VALIDATION'].includes(err.code)) {
-        const msg: Record<string, string> = {
-          CITY_MISMATCH: 'This seller cannot deliver to that pickup point. Choose a pickup point in the seller’s city.',
-          PUDO_FULL: 'That pickup point is full. Please choose another.',
-          PUDO_UNAVAILABLE: 'That pickup point is unavailable. Please choose another.',
-          PUDO_NOT_FOUND: 'Pickup point not found.',
-          VALIDATION: 'Delivery details were not accepted.',
-        };
-        throw new BadRequestException(msg[err.code]);
-      }
+      const msg: Record<string, string> = {
+        TOWN_NOT_SERVED: 'KmerCart Logistics does not serve that city yet.',
+        PUDO_NOT_FOUND: 'Pickup point not found.',
+        PUDO_FULL: 'That pickup point is full. Please choose another.',
+        SHIPMENT_NOT_CANCELLABLE: 'The parcel has already been collected and can no longer be cancelled.',
+        RETURN_NOT_ALLOWED: 'A return cannot be created for this parcel.',
+        VALIDATION: 'Delivery details were not accepted.',
+      };
+      if (msg[err.code]) throw new BadRequestException(msg[err.code]);
       throw new ServiceUnavailableException('Delivery service is unavailable. Please try again shortly.');
     }
   }

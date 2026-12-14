@@ -1,3 +1,4 @@
+import { LogisticsService } from '../logistics/logistics.service';
 import {
   Injectable,
   NotFoundException,
@@ -19,6 +20,7 @@ export class ReturnsService {
     @InjectModel(Order.name) private orderModel: Model<Order>,
     @InjectModel(User.name) private userModel: Model<User>,
     private emailService: EmailService,
+    private logisticsService: LogisticsService,
   ) {}
 
   private generateReturnNumber(): string {
@@ -202,6 +204,7 @@ export class ReturnsService {
     const ret = await this.returnModel.findById(id);
     if (!ret) throw new NotFoundException('Return request not found');
 
+    const previousStatus = ret.status;
     ret.status = dto.status;
     if (dto.refundAmount !== undefined) ret.refundAmount = dto.refundAmount;
     if (dto.note) ret.adminNote = dto.note;
@@ -214,6 +217,13 @@ export class ReturnsService {
     } as any);
 
     await ret.save();
+
+    // Approved return on a pickup-point order: book the return leg with KmerCart Logistics
+    if (dto.status === ReturnStatus.APPROVED && previousStatus !== ReturnStatus.APPROVED) {
+      await this.logisticsService
+        .createReturnForReturn({ _id: ret._id, orderId: ret.orderId, vendorId: ret.vendorId, reason: ret.reason })
+        .catch(() => null);
+    }
 
     // Send email to customer
     try {

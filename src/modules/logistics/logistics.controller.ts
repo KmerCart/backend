@@ -13,11 +13,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiExcludeController, ApiTags } from '@nestjs/swagger';
-import { IsString, Matches, MaxLength } from 'class-validator';
+import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AdminGuard } from '../../common/guards/admin.guard';
-import { LogisticsService } from './logistics.service';
-import { readEvent } from './logistics.bridge';
+import { LogisticsService, MarketplaceEvent } from './logistics.service';
+import { verifyMarketplaceWebhook } from './logistics.client';
 
 export class QuoteCartDto {
   @IsString()
@@ -27,6 +27,13 @@ export class QuoteCartDto {
   @IsString()
   @Matches(/^[\w-]{1,100}$/)
   pudoId: string;
+}
+
+export class SellerReadyDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  note?: string;
 }
 
 @ApiTags('logistics')
@@ -57,44 +64,48 @@ export class LogisticsController {
     return this.logistics.getOrderShipments(orderId, req.user, live === '1' || live === 'true');
   }
 
-  @Post('orders/:orderId/simulate-payment')
-  @HttpCode(200)
-  simulatePayment(@Request() req, @Param('orderId') orderId: string) {
-    return this.logistics.simulatePayment(orderId, req.user);
-  }
-
-  /** Admin: retry booking parcels that failed. */
+  /** Admin: book (or retry booking) the parcels of a confirmed order. */
   @Post('orders/:orderId/book')
   @UseGuards(AdminGuard)
   @HttpCode(200)
   book(@Param('orderId') orderId: string) {
     return this.logistics.bookOrder(orderId);
   }
+
+  /** Seller (or admin): the parcel is packed and ready for collection. */
+  @Post('shipments/:fulfilmentId/ready')
+  @HttpCode(200)
+  ready(@Request() req, @Param('fulfilmentId') fulfilmentId: string, @Body() dto: SellerReadyDto) {
+    return this.logistics.markSellerReady(fulfilmentId, req.user, dto.note);
+  }
 }
 
-/** Signed callbacks from the KmerCart Logistics sandbox. Authenticated by HMAC, not by user login. */
+/** Signed status webhooks from KmerCart Logistics. Authenticated by HMAC, not by user login. */
 @ApiExcludeController()
-@Controller('sandbox/logistics')
+@Controller('logistics')
 export class LogisticsWebhookController {
   constructor(private readonly logistics: LogisticsService) {}
 
-  @Post('tracking')
+  @Post('webhook')
   @HttpCode(200)
   async handle(
     @Req() req: { rawBody?: Buffer },
-    @Headers('x-kmercart-timestamp') time: string,
+    @Headers('x-kmercart-timestamp') ts: string,
     @Headers('x-kmercart-signature') sig: string,
-    @Headers('x-kmercart-operation') op: string,
-    @Headers('x-kmercart-environment') env: string,
   ) {
-    if (op !== 'shipment' || env !== 'sandbox') throw new UnauthorizedException();
-    let event = null;
+    let ok = false;
     try {
-      event = req.rawBody ? readEvent(req.rawBody, time, (sig || '').toLowerCase()) : null;
+      ok = !!req.rawBody && verifyMarketplaceWebhook(req.rawBody, ts, sig);
     } catch {
-      event = null; // not configured
+      ok = false; // not configured
     }
-    if (!event) throw new UnauthorizedException();
+    if (!ok) throw new UnauthorizedException();
+    let event: MarketplaceEvent;
+    try {
+      event = JSON.parse(req.rawBody!.toString('utf8'));
+    } catch {
+      throw new UnauthorizedException();
+    }
     return this.logistics.acceptEvent(event);
   }
 }
