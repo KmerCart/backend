@@ -63,6 +63,9 @@ const POST_OPS = new Set([
   'createReturnShipment',
 ]);
 
+/** Operations that also deliver webhooks inside the request on Base44's side, so they can take longer. */
+const SLOW_OPS = new Set(['createShipment', 'confirmSellerReadiness', 'cancelShipment', 'createReturnShipment']);
+
 export async function callMarketplace(
   op: string,
   input: Record<string, any> = {},
@@ -96,7 +99,7 @@ export async function callMarketplace(
     res = await fetch(url, {
       method: isGet ? 'GET' : 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(SLOW_OPS.has(op) ? 30_000 : 10_000),
       headers,
       body: isGet ? undefined : body,
     });

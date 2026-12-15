@@ -382,15 +382,22 @@ export class LogisticsService {
       status: { $in: [ShipmentStatus.QUOTED, ShipmentStatus.BOOKING_FAILED] },
     });
     for (const s of pending) await this.bookOne(s, order);
+    return this.publicShipments(await this.finishOrderBooking(order._id));
+  }
 
-    const shipments = await this.shipmentModel.find({ orderId: order._id }).lean();
+  /**
+   * Copy tracking numbers onto the order and move it CONFIRMED → PROCESSING once every parcel is booked.
+   * Idempotent: also runs when a booking is completed by a webhook (e.g. after a booking timeout).
+   */
+  private async finishOrderBooking(orderId: Types.ObjectId) {
+    const shipments = await this.shipmentModel.find({ orderId }).lean();
     const booked = shipments.filter((s) => s.trackingNumber);
     if (booked.length) {
       const tracking = booked.map((s) => s.trackingNumber).join(', ');
-      await this.orderModel.updateOne({ _id: order._id }, { $set: { trackingNumber: tracking } });
+      await this.orderModel.updateOne({ _id: orderId, trackingNumber: { $ne: tracking } }, { $set: { trackingNumber: tracking } });
       if (booked.length === shipments.length) {
         await this.orderModel.updateOne(
-          { _id: order._id, status: OrderStatus.CONFIRMED },
+          { _id: orderId, status: OrderStatus.CONFIRMED },
           {
             $set: { status: OrderStatus.PROCESSING },
             $push: {
@@ -404,7 +411,17 @@ export class LogisticsService {
         );
       }
     }
-    return this.publicShipments(shipments);
+    return shipments;
+  }
+
+  private async notifyVendorBooked(row: { vendorId: Types.ObjectId; orderId: Types.ObjectId; orderNumber: string }, tracking: string) {
+    await this.notify(
+      row.vendorId.toString(),
+      NotificationType.ORDER_PLACED,
+      'Parcel booked for collection',
+      `Order ${row.orderNumber}: pack the parcel and mark it as packed. Tracking ${tracking}.`,
+      `/vendor/orders/${row.orderId}`,
+    );
   }
 
   private async bookOne(s: ShipmentDocument, order: any) {
@@ -438,12 +455,17 @@ export class LogisticsService {
       } catch (err) {
         if (!(err instanceof LogisticsError)) throw err;
         if (err.code === 'TIMEOUT' || err.code === 'NETWORK' || err.httpStatus >= 500) {
-          // The booking may have gone through: reconcile by order + fulfilment before retrying
-          const found = await callMarketplace('getShipment', {
-            orderId: s.orderNumber,
-            fulfillmentId: s.fulfilmentId,
-          }).catch(() => null);
-          result = found ? found.shipment || found : null;
+          // The booking may have gone through (or still be finishing): look it up a few times before giving up
+          for (const wait of [0, 3000, 6000]) {
+            if (wait) await new Promise((r) => setTimeout(r, wait));
+            const found = await callMarketplace('getShipment', {
+              orderId: s.orderNumber,
+              fulfillmentId: s.fulfilmentId,
+            }).catch(() => null);
+            result = found ? found.shipment || found : null;
+            if (result?.shipmentId) break;
+            result = null;
+          }
           if (!result) throw err;
         } else if (err.code === 'ESTIMATE_EXPIRED') {
           s.quoteId = undefined as any;
@@ -463,31 +485,34 @@ export class LogisticsService {
       ) {
         throw new LogisticsError('INVALID_BOOKING', 502, 'Invalid booking response');
       }
-      if (s.shipmentId && (s.shipmentId !== result.shipmentId || s.trackingNumber !== result.trackingNumber)) {
-        throw new LogisticsError('BOOKING_MISMATCH', 502, 'Booking does not match the stored shipment');
+      const extra: Record<string, any> = {};
+      if (typeof result.shipmentCode === 'string') extra.shipmentCode = result.shipmentCode;
+      if (typeof result.estimatedDeliveryDate === 'string') extra.estimatedDeliveryDate = result.estimatedDeliveryDate;
+      if (result.promisedFrom) extra.promisedFrom = new Date(result.promisedFrom);
+      if (result.promisedUntil) extra.promisedUntil = new Date(result.promisedUntil);
+      // Claim atomically: a shipment.created webhook may already have recorded this booking.
+      const claim = await this.shipmentModel.updateOne(
+        { _id: s._id, trackingNumber: null },
+        {
+          $set: { shipmentId: result.shipmentId, trackingNumber: result.trackingNumber, bookedAt: new Date(), ...extra },
+          $unset: { lastError: 1 },
+        },
+      );
+      if (!claim.modifiedCount) {
+        const fresh = await this.shipmentModel.findById(s._id).select('shipmentId trackingNumber').lean();
+        if (fresh?.shipmentId !== result.shipmentId || fresh?.trackingNumber !== result.trackingNumber) {
+          throw new LogisticsError('BOOKING_MISMATCH', 502, 'Booking does not match the stored shipment');
+        }
+        await this.shipmentModel.updateOne({ _id: s._id }, { $set: extra, $unset: { lastError: 1 } });
       }
-      s.shipmentId = result.shipmentId;
-      s.trackingNumber = result.trackingNumber;
-      if (typeof result.shipmentCode === 'string') s.shipmentCode = result.shipmentCode;
-      if (typeof result.estimatedDeliveryDate === 'string') s.estimatedDeliveryDate = result.estimatedDeliveryDate;
-      if (result.promisedFrom) s.promisedFrom = new Date(result.promisedFrom);
-      if (result.promisedUntil) s.promisedUntil = new Date(result.promisedUntil);
-      if (s.status === ShipmentStatus.QUOTED || s.status === ShipmentStatus.BOOKING_FAILED) {
-        s.status = ShipmentStatus.BOOKED;
-      }
-      s.bookedAt = s.bookedAt || new Date();
-      s.lastError = undefined as any;
-      await s.save();
+      await this.shipmentModel.updateOne(
+        { _id: s._id, status: { $in: [ShipmentStatus.QUOTED, ShipmentStatus.BOOKING_FAILED] } },
+        { $set: { status: ShipmentStatus.BOOKED } },
+      );
       this.logger.log(
-        `Booked ${s.fulfilmentId} → ${s.shipmentId} (${s.trackingNumber})${result.duplicate ? ' [duplicate]' : ''}`,
+        `Booked ${s.fulfilmentId} → ${result.shipmentId} (${result.trackingNumber})${result.duplicate ? ' [duplicate]' : ''}`,
       );
-      await this.notify(
-        s.vendorId.toString(),
-        NotificationType.ORDER_PLACED,
-        'Parcel booked for collection',
-        `Order ${s.orderNumber}: pack the parcel and mark it as packed. Tracking ${s.trackingNumber}.`,
-        `/vendor/orders/${s.orderId}`,
-      );
+      if (claim.modifiedCount) await this.notifyVendorBooked(s, result.trackingNumber);
     } catch (err: any) {
       const code =
         err instanceof LogisticsError ? err.code : typeof err?.message === 'string' ? err.message : 'ERROR';
@@ -684,9 +709,45 @@ export class LogisticsService {
       return { accepted: true };
     }
 
-    // Outbound parcel: only move forward (events can arrive out of order)
+    // Outbound parcel. If our booking call timed out, the first webhook completes the booking.
+    let adopted = false;
+    if (
+      e.eventType.startsWith('shipment.') &&
+      !row.trackingNumber &&
+      typeof e.shipmentId === 'string' &&
+      ID_RE.test(e.shipmentId) &&
+      typeof e.trackingNumber === 'string' &&
+      ID_RE.test(e.trackingNumber)
+    ) {
+      const claim = await this.shipmentModel.updateOne(
+        { _id: row._id, trackingNumber: null },
+        {
+          $set: {
+            shipmentId: e.shipmentId,
+            trackingNumber: e.trackingNumber,
+            ...(typeof e.shipmentCode === 'string' ? { shipmentCode: e.shipmentCode } : {}),
+            bookedAt: new Date(),
+          },
+          $unset: { lastError: 1 },
+        },
+      );
+      adopted = claim.modifiedCount === 1;
+      if (adopted) {
+        await this.shipmentModel.updateOne(
+          { _id: row._id, status: { $in: [ShipmentStatus.QUOTED, ShipmentStatus.BOOKING_FAILED] } },
+          { $set: { status: ShipmentStatus.BOOKED } },
+        );
+        this.logger.log(`Booking ${row.fulfilmentId} completed by webhook ${e.eventId}`);
+        await this.notifyVendorBooked(row, e.trackingNumber);
+      }
+    }
+
+    // Only move forward (events can arrive out of order)
     const status = EVENT_STATUS[e.eventType];
-    if (!status) return { accepted: true, note: 'unknown event type recorded' };
+    if (!status) {
+      if (adopted) await this.finishOrderBooking(row.orderId);
+      return { accepted: true, note: 'unknown event type recorded' };
+    }
     const filter: any = { _id: row._id };
     if (seq !== undefined) filter.sequence = { $lt: seq };
     const set: any = { status };
@@ -711,7 +772,14 @@ export class LogisticsService {
     } else if (CODE_FINISHED.has(status)) {
       update.$unset = { collectionCode: 1, collectionCodeExpiresAt: 1 };
     }
+    if (row.lastError) update.$unset = { ...(update.$unset || {}), lastError: 1 };
     const moved = await this.shipmentModel.updateOne(filter, update);
+    // Heals orders whose booking call timed out but whose parcel is booked (tracking + PROCESSING)
+    if (adopted || moved.modifiedCount) {
+      await this.finishOrderBooking(row.orderId).catch((err) =>
+        this.logger.error(`Finishing booking after ${e.eventId} failed: ${err?.message}`),
+      );
+    }
     if (moved.modifiedCount) {
       await this.applyToOrder(row, status).catch((err) =>
         this.logger.error(`Order update after ${e.eventId} failed: ${err?.message}`),
