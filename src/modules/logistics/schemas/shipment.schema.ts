@@ -156,6 +156,13 @@ export class Shipment {
   @Prop()
   lastError: string;
 
+  /** Code the customer shows at the pickup point (from shipment.ready_for_pickup). Only the order's customer may read it. */
+  @Prop({ select: false })
+  collectionCode: string;
+
+  @Prop()
+  collectionCodeExpiresAt: Date;
+
   // Return leg (created when a return request is approved)
   @Prop({ type: Types.ObjectId, ref: 'Return' })
   returnId: Types.ObjectId;

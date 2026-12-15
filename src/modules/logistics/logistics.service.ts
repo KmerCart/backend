@@ -60,6 +60,9 @@ export interface MarketplaceEvent {
   status?: string;
   sandbox?: boolean;
   returnShipmentId?: string;
+  /** Only on shipment.ready_for_pickup: the code the customer shows at the counter. */
+  collectionCode?: string;
+  collectionCodeExpiresAt?: string;
 }
 
 const DEFAULT_ITEM_WEIGHT_KG = 0.5;
@@ -67,6 +70,9 @@ const QUOTE_SAFETY_MS = 60_000;
 const DEFAULT_QUOTE_TTL_MS = 15 * 60_000;
 const ID_RE = /^[\w:.-]{1,120}$/;
 const CITY_RE = /^[\p{L}][\p{L} '-]{0,49}$/u;
+const COLLECTION_CODE_RE = /^[0-9]{6}$/;
+/** Statuses after which the collection code is no longer usable. */
+const CODE_FINISHED = new Set<ShipmentStatus>([ShipmentStatus.DELIVERED, ShipmentStatus.CANCELLED, ShipmentStatus.FAILED]);
 
 /** Shipment event → our parcel status. */
 const EVENT_STATUS: Record<string, ShipmentStatus> = {
@@ -689,7 +695,23 @@ export class LogisticsService {
     if (!row.trackingNumber && e.trackingNumber) set.trackingNumber = e.trackingNumber;
     if (!row.shipmentCode && e.shipmentCode) set.shipmentCode = e.shipmentCode;
     if (status === ShipmentStatus.SELLER_READY && !row.sellerReadyAt) set.sellerReadyAt = occurredAt;
-    const moved = await this.shipmentModel.updateOne(filter, { $set: set });
+    const update: any = { $set: set };
+    if (status === ShipmentStatus.READY_FOR_PICKUP) {
+      // A reissued code arrives as a newer ready_for_pickup event and replaces the old one.
+      const code = typeof e.collectionCode === 'string' ? e.collectionCode.trim() : '';
+      const expires = e.collectionCodeExpiresAt ? Date.parse(e.collectionCodeExpiresAt) : NaN;
+      if (COLLECTION_CODE_RE.test(code)) {
+        set.collectionCode = code;
+        if (Number.isFinite(expires)) set.collectionCodeExpiresAt = new Date(expires);
+        else update.$unset = { collectionCodeExpiresAt: 1 };
+      } else {
+        if (e.collectionCode !== undefined) this.logger.warn(`Invalid collection code format on ${e.eventId}`);
+        update.$unset = { collectionCode: 1, collectionCodeExpiresAt: 1 };
+      }
+    } else if (CODE_FINISHED.has(status)) {
+      update.$unset = { collectionCode: 1, collectionCodeExpiresAt: 1 };
+    }
+    const moved = await this.shipmentModel.updateOne(filter, update);
     if (moved.modifiedCount) {
       await this.applyToOrder(row, status).catch((err) =>
         this.logger.error(`Order update after ${e.eventId} failed: ${err?.message}`),
@@ -722,7 +744,7 @@ export class LogisticsService {
     }
     if (status === ShipmentStatus.READY_FOR_PICKUP) {
       await this.notify(customerId, NotificationType.ORDER_SHIPPED, 'Ready for pickup',
-        `A parcel from order ${order.orderNumber} is ready at ${pudo.name}${pudo.address ? `, ${pudo.address}` : ''}. Tracking ${row.trackingNumber}.`,
+        `A parcel from order ${order.orderNumber} is ready at ${pudo.name}${pudo.address ? `, ${pudo.address}` : ''}. Tracking ${row.trackingNumber}. Show the collection code from your order page at the counter.`,
         link);
     }
     if (status === ShipmentStatus.DELIVERED) {
@@ -777,8 +799,11 @@ export class LogisticsService {
 
     const filter: any = { orderId: order._id };
     if (user.role === 'vendor' && !isOwner) filter.vendorId = new Types.ObjectId(user.id);
-    const shipments = await this.shipmentModel.find(filter).sort({ fulfilmentId: 1 }).lean();
-    const result: any[] = this.publicShipments(shipments);
+    // The collection code is for the customer only: never sellers or admins.
+    const query = this.shipmentModel.find(filter).sort({ fulfilmentId: 1 });
+    if (isOwner) query.select('+collectionCode');
+    const shipments = await query.lean();
+    const result: any[] = this.publicShipments(shipments, isOwner);
 
     if (live && logisticsConfigured()) {
       await Promise.all(
@@ -814,7 +839,8 @@ export class LogisticsService {
     };
   }
 
-  private publicShipments(shipments: any[]) {
+  private publicShipments(shipments: any[], includeCollectionCode = false) {
+    const now = Date.now();
     return shipments.map((s) => ({
       fulfilmentId: s.fulfilmentId,
       vendorId: s.vendorId?.toString(),
@@ -843,6 +869,12 @@ export class LogisticsService {
       lastError: s.lastError,
       returnTrackingNumber: s.returnTrackingNumber,
       returnStatus: s.returnStatus,
+      ...(includeCollectionCode &&
+      s.status === ShipmentStatus.READY_FOR_PICKUP &&
+      s.collectionCode &&
+      !(s.collectionCodeExpiresAt && new Date(s.collectionCodeExpiresAt).getTime() <= now)
+        ? { collectionCode: s.collectionCode, collectionCodeExpiresAt: s.collectionCodeExpiresAt }
+        : {}),
     }));
   }
 
